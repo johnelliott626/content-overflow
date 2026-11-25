@@ -6,7 +6,7 @@ sidebar:
   order: 2
 ---
 
-import ArchitectureDiagram from '../../../components/diagram/ArchitectureDiagram.tsx';
+import ContentSourcesDiagram from '../../../components/diagram/ContentSourcesDiagram.tsx';
 
 An interactive companion to the [Content Sources architecture
 page](/content-overflow/content-sources-backend/architecture/). The static
@@ -16,12 +16,19 @@ piece of data through it.
 **System** shows every component and how it is wired. Pick a path under
 *Trace* to dim everything that path does not touch — useful for answering "what
 actually happens when a repository is snapshotted?" without reading the whole
-graph. **Workflows** replays those same three paths as ordered steps.
+graph. Then press **Play** to watch one piece of data make the trip: a labelled
+packet moves edge by edge, drawing the route as it goes, while the line above
+the graph says what the data is at that hop and what happens when it arrives.
+It changes shape on the way, for example from a `snapshot task` in the queue to
+`RPMs + metadata` pulled into Pulp to `artifacts` in S3. Use *Back* and *Next*,
+or click a segment of the progress bar, to go at your own pace. *Follow* keeps
+the camera on the packet. **Workflows** replays those same three paths as
+ordered steps.
 
 Select any box to see what it does. *Full screen* gives the graph more room,
 and the table underneath carries the same content as text.
 
-<ArchitectureDiagram client:only="react" />
+<ContentSourcesDiagram client:only="react" />
 
 ## Where this comes from
 
@@ -37,5 +44,5 @@ upstream repository. The step sequences follow the workflow documents:
 This page is authored in the Content Overflow repository, while the pages it
 describes are synced from `content-sources-backend` on every build. The diagram
 does not update itself when the upstream documents change — if the architecture
-moves, edit `src/components/diagram/diagram-data.ts`.
+moves, edit `src/components/diagram/content-sources-data.ts`.
 :::

@@ -14,62 +14,23 @@
  * upstream docs change, the drift has to be carried across by hand.
  */
 
-/**
- * What a component *is*, which is what the node colour encodes.
- *
- * Three categories carry a hue and the rest fold into `external`. That cap is
- * not an aesthetic choice: a node-link diagram puts every pair of colours on
- * screen at once, and only three slots of the validated palette clear the
- * all-pairs colour-vision floors. See `diagram.css` for the palette itself.
- */
-export type Category = 'service' | 'content' | 'store' | 'external' | 'actor';
+import type {
+  Category,
+  ComponentEdge,
+  ComponentNode,
+  DiagramSpec,
+  Hop,
+  Workflow,
+} from './types';
 
 /** The three data paths a reader can trace through the system view. */
 export type FlowId = 'introspection' | 'snapshot' | 'template';
-
-export interface ComponentNode {
-  id: string;
-  label: string;
-  /** Short qualifier shown under the label, e.g. "Go · HTTP". */
-  kind: string;
-  category: Category;
-  /** Prose shown in the detail panel when the node is selected. */
-  detail: string;
-  /** Flows this component takes part in. Empty means "always shown, never highlighted". */
-  flows: FlowId[];
-  position: { x: number; y: number };
-}
-
-export interface ComponentEdge {
-  id: string;
-  source: string;
-  target: string;
-  /**
-   * What moves along this hop. Omitted where the target's own name already
-   * says it — "Redis / Cache" needs no edge reading "cache" — which keeps four
-   * labels off the one stretch of canvas the API's platform calls share.
-   */
-  label?: string;
-  flows: FlowId[];
-  /** Sides the edge leaves from and arrives at, so the routing stays legible. */
-  from: Side;
-  to: Side;
-  /**
-   * Distance from the source handle before the edge turns, i.e. which lane it
-   * runs in. The API calls five platform services from one handle; without a
-   * lane each, they stack into a single horizontal line that reads as one bus
-   * and their labels land on top of each other.
-   */
-  offset?: number;
-}
-
-export type Side = 'top' | 'right' | 'bottom' | 'left';
 
 // ---------------------------------------------------------------------------
 // System view
 // ---------------------------------------------------------------------------
 
-export const SYSTEM_NODES: ComponentNode[] = [
+const SYSTEM_NODES: ComponentNode<FlowId>[] = [
   {
     id: 'user',
     label: 'User',
@@ -216,7 +177,7 @@ export const SYSTEM_NODES: ComponentNode[] = [
   },
 ];
 
-export const SYSTEM_EDGES: ComponentEdge[] = [
+const SYSTEM_EDGES: ComponentEdge<FlowId>[] = [
   { id: 'user-api', source: 'user', target: 'api', label: 'HTTPS', flows: ['introspection', 'snapshot', 'template'], from: 'right', to: 'left' },
 
   // The API's calls out to the platform. Each gets its own lane.
@@ -246,25 +207,7 @@ export const SYSTEM_EDGES: ComponentEdge[] = [
 // Workflow view
 // ---------------------------------------------------------------------------
 
-export interface WorkflowStep {
-  /** Which component performs this step; drives the step's colour. */
-  owner: Category;
-  /** Component name shown as the step's eyebrow. */
-  ownerLabel: string;
-  label: string;
-  detail: string;
-}
-
-export interface Workflow {
-  id: FlowId;
-  label: string;
-  tagline: string;
-  /** Where the sequence starts, in the upstream docs' own words. */
-  trigger: string;
-  steps: WorkflowStep[];
-}
-
-export const WORKFLOWS: Workflow[] = [
+const WORKFLOWS: Workflow<FlowId>[] = [
   {
     id: 'introspection',
     label: 'Introspection',
@@ -483,16 +426,91 @@ export const WORKFLOWS: Workflow[] = [
   },
 ];
 
-export const FLOW_LABEL: Record<FlowId, string> = {
+// ---------------------------------------------------------------------------
+// Journeys — the flows replayed as data moving edge by edge
+// ---------------------------------------------------------------------------
+
+/** Request to the API, then a task through the Postgres queue to a worker. */
+function queued(request: Hop, task: string, taskCaption: string, claimCaption: string): Hop[] {
+  return [
+    request,
+    { edge: 'api-psql', payload: task, caption: taskCaption },
+    { edge: 'psql-workers', payload: task, caption: claimCaption },
+  ];
+}
+
+const JOURNEYS: Partial<Record<FlowId, Hop[]>> = {
+  introspection: [
+    ...queued(
+      { edge: 'user-api', payload: 'repository URL', caption: 'A user, or a service such as Image Builder, adds a repository by URL. The API validates it and checks access through RBAC. The same journey also starts from the hourly job, for anything not introspected in the last 24 hours.' },
+      'introspect task',
+      'The API stores the repository configuration and writes an "introspect" task into the queue, a table in the same database. It returns at once: nothing is downloaded on the request path.',
+      'A worker blocked on a dequeue for this task type claims the task and starts a heartbeat, so the pool can requeue it if the worker dies.',
+    ),
+    { edge: 'workers-yum', payload: 'GET repomd.xml', caption: 'yummy asks the upstream repository for its index.' },
+    { edge: 'workers-yum', reverse: true, payload: 'repomd.xml', caption: 'The index lists the other metadata files the repository offers.' },
+    { edge: 'workers-yum', payload: 'GET primary · updateinfo · comps', caption: 'The worker requests only the metadata it needs.' },
+    { edge: 'workers-yum', reverse: true, payload: 'metadata', caption: 'primary carries the packages, updateinfo the advisories, and group / comps the package groups and environments. Not a single RPM is downloaded.' },
+    { edge: 'workers-psql', payload: 'packages · advisories · groups', caption: 'yummy parses the files, and the records are written to the database. The task is marked complete.' },
+    { edge: 'api-psql', reverse: true, payload: 'package rows', caption: 'When someone searches, the API reads the stored metadata.' },
+    { edge: 'user-api', reverse: true, payload: 'search results', caption: 'The UI and Image Builder can now search packages in the repository. Content itself is still served from the upstream URL: introspection hosts no RPMs.' },
+  ],
+  snapshot: [
+    ...queued(
+      { edge: 'user-api', payload: 'snapshot request', caption: 'A user asks for a snapshot. More often the journey starts from a cron job: every 15 minutes it covers about 1/96 of repositories, so each is snapshotted roughly daily.' },
+      'snapshot task',
+      'A "snapshot" task is queued, carrying the repository UUID and organisation.',
+      'SnapshotHandler picks it up and resolves the Pulp domain for the organisation: one shared domain for Red Hat content, one per organisation for custom content.',
+    ),
+    { edge: 'workers-pulp', payload: 'Remote · Repository', caption: 'Through the Zest client, the worker creates a Remote (where to pull from, with any client credentials) and a Repository (the container for every version of this content).' },
+    { edge: 'workers-pulp', payload: 'sync', caption: 'The worker starts a sync and polls the resulting Pulp task.' },
+    { edge: 'pulp-yum', payload: 'GET packages', caption: 'Pulp requests the full content of the upstream repository.' },
+    { edge: 'pulp-yum', reverse: true, payload: 'RPMs + metadata', caption: 'Every RPM comes down. This is the slow step, and the one introspection never does.' },
+    { edge: 'pulp-s3', payload: 'artifacts', caption: 'The RPMs are stored as artifacts in the central S3 bucket, and Pulp records an immutable repository version. Storage here is the bulk of what a snapshot costs.' },
+    { edge: 'workers-pulp', payload: 'Publication · Distribution', caption: 'The worker has Pulp generate fresh yum metadata for that version (a Publication) and serve it at /pulp/content/<domain>/<path> (a Distribution), with a content guard if configured.' },
+    { edge: 'workers-pulp', reverse: true, payload: 'version · URL', caption: 'Pulp reports the repository version and where it is served.' },
+    { edge: 'workers-psql', payload: 'snapshot row', caption: 'The snapshot is recorded, joining the version history for the repository, and the task completes.' },
+    { edge: 'api-psql', reverse: true, payload: 'snapshots', caption: 'The API can now list the repository\u2019s snapshots.' },
+    { edge: 'user-api', reverse: true, payload: 'config.repo URL', caption: 'The snapshot is consumable directly through a config.repo file, by Image Builder for a given date, or as part of a content template.' },
+  ],
+  template: [
+    ...queued(
+      { edge: 'user-api', payload: 'template', caption: 'A user creates or updates a content template, choosing snapshots from Red Hat and custom repositories.' },
+      'template + task',
+      'The template and its repository associations are stored, and an update-template-content task is queued to bring Pulp and Candlepin in line with it.',
+      'A worker picks up update-template-content.',
+    ),
+    { edge: 'workers-pulp', payload: 'template distributions', caption: 'Pulp distributions are created or updated per template: /pulp/content/<red_hat_domain>/templates/<uuid>/ for Red Hat content and /pulp/content/<custom_domain>/templates/<uuid>/<repo_uuid>/ for custom content.' },
+    { edge: 'workers-candlepin', payload: 'Product · Pool', caption: 'If absent, a Product holding the custom repositories is created, with a Pool acting as its subscription: one of each per organisation.' },
+    { edge: 'workers-candlepin', payload: 'Content · Environment', caption: 'Content objects are created for custom content (Red Hat ones already exist), and the template becomes a Candlepin Environment. Promoting content into it makes it visible to systems assigned there.' },
+    { edge: 'workers-psql', payload: 'task complete', caption: 'The task completes. The template now exists in all three systems.' },
+    { edge: 'system-candlepin', payload: 'rhc connect --content-template', caption: 'A RHEL host registers against the template, which assigns it to the Candlepin environment.' },
+    { edge: 'system-candlepin', reverse: true, payload: 'repo config', caption: 'Candlepin returns the environment\u2019s content, and the repository configuration is written on the host, pointing at the template\u2019s Pulp paths.' },
+    { edge: 'system-pulp', payload: 'dnf install', caption: 'dnf resolves packages against those paths, not the upstream repositories.' },
+    { edge: 'pulp-s3', reverse: true, payload: 'RPM artifacts', caption: 'Pulp\u2019s content server reads the frozen artifacts from S3.' },
+    { edge: 'system-pulp', reverse: true, payload: 'RPMs', caption: 'The host installs exactly what was in the snapshot, however much upstream has moved since.' },
+  ],
+};
+
+const FLOW_LABEL: Record<FlowId, string> = {
   introspection: 'Introspection',
   snapshot: 'Snapshotting',
   template: 'Content Templates',
 };
 
-export const CATEGORY_LABEL: Record<Category, string> = {
+const CATEGORY_LABEL: Record<Category, string> = {
   service: 'Content Sources',
   content: 'Content plane',
   store: 'Data store',
   external: 'Platform / upstream',
   actor: 'Actor',
+};
+
+export const contentSourcesDiagram: DiagramSpec<FlowId> = {
+  nodes: SYSTEM_NODES,
+  edges: SYSTEM_EDGES,
+  workflows: WORKFLOWS,
+  journeys: JOURNEYS,
+  flowLabel: FLOW_LABEL,
+  categoryLabel: CATEGORY_LABEL,
 };

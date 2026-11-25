@@ -215,6 +215,9 @@
 
 .csd-canvas {
   position: relative;
+  /* A flex child with overflow hidden may shrink to nothing; in full screen the
+     panels below overflow the viewport and would squeeze the canvas away. */
+  flex: none;
   height: 620px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -282,7 +285,7 @@
   pointer-events: auto;
   position: relative;
   box-sizing: border-box;
-  /* Matched to the 300px column pitch in diagram-data.ts, leaving 110px of
+  /* Matched to the 300px column pitch in the data modules, leaving 110px of
      clear space between columns for edge labels. */
   width: 190px;
   padding: 0.5rem 0.75rem;
@@ -334,11 +337,26 @@
   opacity: 0.22;
 }
 
+/* A node the data has reached is never faded out, whatever the trace says. */
+.csd-node[data-phase] {
+  opacity: 1;
+}
+
 .csd-node-label {
   display: block;
   font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.25;
+}
+
+/* Identifiers such as Kafka topic names: long, unbroken, and read by eye
+   against logs and config, so they keep their exact spelling. */
+.csd-node[data-mono='true'] .csd-node-label {
+  font-family: var(--sl-font-mono, ui-monospace, monospace);
+  font-size: 0.75rem;
+  font-weight: 600;
+  /* Breaks are offered at separators in the markup; this is the fallback. */
+  overflow-wrap: anywhere;
 }
 
 .csd-node-kind {
@@ -347,6 +365,78 @@
   font-size: 0.6875rem;
   line-height: 1.3;
   color: var(--text-muted);
+}
+
+/* --------------------------------------------------------------------- */
+/* Group nodes — a region holding other nodes                            */
+/* --------------------------------------------------------------------- */
+
+.csd-group-node {
+  --accent: var(--cat-external);
+
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 70%, var(--line-strong));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  transition: opacity 150ms ease, box-shadow 150ms ease;
+}
+
+.csd-group-node[data-category='service'] { --accent: var(--cat-service); }
+.csd-group-node[data-category='content'] { --accent: var(--cat-content); }
+.csd-group-node[data-category='store']   { --accent: var(--cat-store); }
+
+.csd-group-node[data-dimmed='true'] {
+  opacity: 0.35;
+}
+
+.csd-group-node[data-selected='true'] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* React Flow gives group nodes its own frame; ours is the inner div. */
+.csd-canvas .react-flow__node-group {
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.csd-group-caption {
+  /* See the note on .csd-node: only this caption takes pointer events. */
+  pointer-events: auto;
+  position: absolute;
+  top: 0.5rem;
+  left: 0.75rem;
+  padding: 0.125rem 0.375rem;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.csd-group-caption .csd-node-label {
+  display: inline;
+}
+
+.csd-group-caption .csd-node-kind {
+  display: inline;
+  margin-left: 0.5rem;
+}
+
+.csd-group-caption:hover {
+  background: color-mix(in srgb, var(--accent) var(--tint), transparent);
+}
+
+.csd-group-caption:focus-visible {
+  outline: 2px solid var(--cat-service);
+  outline-offset: 2px;
 }
 
 /* Handles are routing anchors, not interaction targets here. They sit beside
@@ -465,6 +555,260 @@
 .csd-canvas .react-flow__edge.csd-edge-dimmed .react-flow__edge-text,
 .csd-canvas .react-flow__edge.csd-edge-dimmed .react-flow__edge-textbg {
   opacity: 0.15;
+}
+
+/* --------------------------------------------------------------------- */
+/* Data journeys — a packet carrying data along the graph                */
+/* --------------------------------------------------------------------- */
+
+/*
+ * The journey colour is the service hue the static trace already uses, so
+ * "highlighted path" and "path the data took" read as the same thing. Text on
+ * the packet is the light surface token on that hue, which clears 4.5:1 in
+ * both themes.
+ */
+.csd-root {
+  --journey: var(--cat-service);
+}
+
+/* Edges already covered keep a solid stroke: the trail the data left. */
+.csd-canvas .react-flow__edge.csd-edge-done .react-flow__edge-path {
+  stroke: var(--journey);
+  stroke-width: 2;
+}
+
+/* The edge in flight is outlined faintly, then painted by the trail. */
+.csd-canvas .react-flow__edge.csd-edge-current .react-flow__edge-path {
+  stroke: color-mix(in srgb, var(--journey) 35%, var(--edge));
+  stroke-width: 2;
+}
+
+.csd-canvas .react-flow__edge.csd-edge-current .react-flow__edge-text {
+  fill: var(--text-primary);
+  font-weight: 600;
+}
+
+.csd-edge-trail {
+  fill: none;
+  stroke: var(--journey);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  stroke-dasharray: 1 1;
+  stroke-dashoffset: 1;
+  pointer-events: none;
+  animation-name: csd-trail;
+  animation-timing-function: ease-in-out;
+  animation-fill-mode: forwards;
+}
+
+/* Drawn from the far end, for data travelling target-to-source. */
+.csd-edge-trail[data-reverse='true'] {
+  stroke-dashoffset: -1;
+}
+
+@keyframes csd-trail {
+  to { stroke-dashoffset: 0; }
+}
+
+.csd-packet {
+  position: absolute;
+  top: 0;
+  left: 0;
+  offset-anchor: center;
+  offset-rotate: 0deg;
+  offset-distance: 0%;
+  z-index: 10;
+  padding: 0.2rem 0.55rem 0.2rem 0.45rem;
+  white-space: nowrap;
+  font-family: var(--sl-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #fff;
+  background: var(--journey);
+  border: 1.5px solid var(--surface-2);
+  border-radius: 999px;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--journey) 45%, transparent);
+  pointer-events: none;
+  animation-name: csd-travel;
+  animation-timing-function: ease-in-out;
+  animation-fill-mode: forwards;
+}
+
+.csd-packet::before {
+  content: '';
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-right: 0.35rem;
+  border-radius: 50%;
+  vertical-align: 0.05rem;
+  background: #fff;
+}
+
+.csd-packet[data-reverse='true'] {
+  offset-distance: 100%;
+  animation-name: csd-travel-back;
+}
+
+@keyframes csd-travel {
+  from { offset-distance: 0%; }
+  to { offset-distance: 100%; }
+}
+
+@keyframes csd-travel-back {
+  from { offset-distance: 100%; }
+  to { offset-distance: 0%; }
+}
+
+/* Nodes the data has passed through, and the one it is at now. */
+.csd-node[data-phase='visited'] {
+  border-color: color-mix(in srgb, var(--journey) 55%, var(--line-strong));
+}
+
+.csd-node[data-phase='current'] {
+  border-color: var(--journey);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--journey) 35%, transparent);
+  animation: csd-pulse 1.4s ease-in-out infinite;
+}
+
+.csd-group-node[data-phase='current'] {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--journey) 35%, transparent);
+}
+
+@keyframes csd-pulse {
+  50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--journey) 12%, transparent); }
+}
+
+/* --------------------------------------------------------------------- */
+/* Journey player                                                        */
+/* --------------------------------------------------------------------- */
+
+.csd-player {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+
+.csd-player-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.csd-chip:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.csd-chip:disabled:hover {
+  color: var(--text-secondary);
+  border-color: var(--line);
+}
+
+.csd-play:not(:disabled) {
+  min-width: 6.5rem;
+  color: #fff;
+  font-weight: 600;
+  border-color: var(--journey);
+  background: var(--journey);
+}
+
+.csd-play:not(:disabled):hover {
+  color: #fff;
+  border-color: var(--journey);
+  background: color-mix(in srgb, var(--journey) 85%, #000);
+}
+
+/* One segment per hop; click one to jump there. */
+.csd-scrubber {
+  display: flex;
+  flex: 1 1 12rem;
+  gap: 3px;
+  margin: 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.csd-scrubber li {
+  flex: 1 1 0;
+  margin: 0;
+}
+
+.csd-scrub {
+  display: block;
+  width: 100%;
+  height: 0.6rem;
+  padding: 0;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--surface-2);
+}
+
+.csd-scrub:hover {
+  border-color: var(--line-strong);
+}
+
+.csd-scrub[data-state='done'] {
+  border-color: var(--journey);
+  background: var(--journey);
+}
+
+.csd-scrub[data-state='current'] {
+  border-color: var(--journey);
+  background: color-mix(in srgb, var(--journey) 40%, var(--surface-2));
+}
+
+.csd-scrub:focus-visible,
+.csd-chip:focus-visible {
+  outline: 2px solid var(--journey);
+  outline-offset: 2px;
+}
+
+.csd-narration {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  min-height: 2.6em;
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.csd-narration strong,
+.csd-narration-route {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.csd-narration-step {
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.csd-narration-text {
+  flex-basis: 100%;
+}
+
+.csd-payload {
+  padding: 0.05rem 0.45rem;
+  font-family: var(--sl-font-mono, ui-monospace, monospace);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  border: 1px solid var(--journey);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--journey) var(--tint), var(--surface-2));
 }
 
 /* --------------------------------------------------------------------- */
@@ -644,6 +988,17 @@
   .csd-tab,
   .csd-chip {
     transition: none;
+  }
+
+  /* The journey still advances hop by hop; the data jumps instead of gliding,
+     and arrival still fires so the dwell paces the narration. */
+  .csd-packet,
+  .csd-edge-trail {
+    animation-duration: 1ms !important;
+  }
+
+  .csd-node[data-phase='current'] {
+    animation: none;
   }
 
   .csd-canvas .react-flow__edge-path {

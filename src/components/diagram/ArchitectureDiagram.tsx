@@ -1,23 +1,34 @@
 /**
- * Interactive architecture diagram for content-sources-backend.
+ * Interactive architecture diagram, rendered from a `DiagramSpec`.
  *
  * Two views over the same system:
  *
  *   System    — the component graph, with the option to trace one data path
- *               (introspection, snapshotting, templates) through it.
- *   Workflows — the same three paths as ordered step sequences.
+ *               through it.
+ *   Workflows — the same paths as ordered step sequences.
+ *
+ * A traced path can also be *played*: a labelled packet carries the data
+ * across the graph one edge at a time, painting the path behind it, while a
+ * narration line says what the data is and what happens when it lands. See
+ * `useJourney.ts`.
  *
  * Selecting a node explains it in the panel underneath. A table of the same
  * content sits below the canvas so nothing is reachable only by pointing at a
  * coloured box.
  *
- * Content lives in `diagram-data.ts`; colour decisions are documented in
- * `diagram.css`.
+ * Content lives in one data module per system (see `types.ts`); pages mount a
+ * wrapper such as `PatchmanDiagram.tsx` rather than this component, because an
+ * Astro island would otherwise serialise the whole spec into the page as props.
+ * Colour decisions are documented in `diagram.css`.
  */
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Background,
+  BaseEdge,
+  EdgeLabelRenderer,
+  getSmoothStepPath,
   BackgroundVariant,
   Handle,
   MarkerType,
@@ -26,20 +37,13 @@ import {
   ReactFlowProvider,
   useReactFlow,
   type Edge,
+  type EdgeProps,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
 
-import {
-  CATEGORY_LABEL,
-  FLOW_LABEL,
-  SYSTEM_EDGES,
-  SYSTEM_NODES,
-  WORKFLOWS,
-  type Category,
-  type FlowId,
-  type Side,
-} from './diagram-data';
+import type { Category, DiagramSpec, Side } from './types';
+import { useJourney } from './useJourney';
 
 import '@xyflow/react/dist/style.css';
 import './diagram.css';
@@ -51,8 +55,17 @@ interface Selection {
   name: string;
   kind: string;
   body: string;
-  flows?: FlowId[];
+  flows?: string[];
 }
+
+/** Legend swatch silhouette per colour slot; mirrors the node styles. */
+const SWATCH: Record<Category, 'box' | 'dashed' | 'pill'> = {
+  service: 'box',
+  content: 'box',
+  store: 'box',
+  external: 'dashed',
+  actor: 'pill',
+};
 
 // ---------------------------------------------------------------------------
 // Node renderers
@@ -90,8 +103,11 @@ interface ComponentNodeData extends Record<string, unknown> {
   label: string;
   kind: string;
   category: Category;
+  mono: boolean;
   dimmed: boolean;
   selected: boolean;
+  /** Where a playing journey stands relative to this node. */
+  phase?: 'current' | 'visited';
   onSelect: () => void;
 }
 
@@ -104,16 +120,32 @@ function ComponentNodeView({ data }: NodeProps) {
         type="button"
         className="csd-node"
         data-category={d.category}
+        data-mono={d.mono || undefined}
+        data-phase={d.phase}
         data-dimmed={d.dimmed || undefined}
         data-selected={d.selected || undefined}
         aria-pressed={d.selected}
         onClick={d.onSelect}
       >
-        <span className="csd-node-label">{d.label}</span>
+        <span className="csd-node-label">{d.mono ? breakable(d.label) : d.label}</span>
         <span className="csd-node-kind">{d.kind}</span>
       </button>
     </>
   );
+}
+
+/**
+ * Offer line breaks after the separators in an identifier, so that
+ * `patchman.evaluator.upload` wraps at a dot rather than mid-word. <wbr> rather
+ * than a zero-width space keeps the name intact when copied.
+ */
+function breakable(identifier: string) {
+  return identifier.split(/(?<=[.-])/).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ));
 }
 
 interface StepNodeData extends Record<string, unknown> {
@@ -148,7 +180,139 @@ function StepNodeView({ data }: NodeProps) {
   );
 }
 
-const NODE_TYPES = { component: ComponentNodeView, step: StepNodeView };
+/**
+ * A region holding other nodes. Only its caption is clickable, so a click on
+ * empty space inside it still pans the canvas and the nodes inside stay
+ * reachable.
+ */
+function GroupNodeView({ data }: NodeProps) {
+  const d = data as ComponentNodeData;
+  return (
+    <div
+      className="csd-group-node"
+      data-category={d.category}
+      data-phase={d.phase}
+      data-dimmed={d.dimmed || undefined}
+      data-selected={d.selected || undefined}
+    >
+      <Anchors />
+      <button
+        type="button"
+        className="csd-group-caption"
+        aria-pressed={d.selected}
+        onClick={d.onSelect}
+      >
+        <span className="csd-node-label">{d.label}</span>
+        <span className="csd-node-kind">{d.kind}</span>
+      </button>
+    </div>
+  );
+}
+
+const NODE_TYPES = {
+  component: ComponentNodeView,
+  group: GroupNodeView,
+  step: StepNodeView,
+};
+
+// ---------------------------------------------------------------------------
+// Edge renderer
+// ---------------------------------------------------------------------------
+
+interface Packet {
+  label: string;
+  reverse: boolean;
+  durationMs: number;
+  /** Changes on every hop start, which restarts the animation. */
+  run: number;
+  paused: boolean;
+  onArrive: () => void;
+}
+
+interface DataEdgeData extends Record<string, unknown> {
+  offset: number;
+  packet?: Packet;
+}
+
+/**
+ * React Flow's smoothstep edge, plus the data in flight on it.
+ *
+ * The packet is an HTML pill riding the edge's own path through CSS
+ * `offset-path`, so it follows every bend exactly and its arrival is a plain
+ * `animationend`. A second copy of the path is stroked in step with it, so the
+ * data visibly paints the route behind it.
+ */
+function DataEdgeView({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  sourcePosition,
+  targetPosition,
+  markerEnd,
+  markerStart,
+  label,
+  data,
+}: EdgeProps) {
+  const d = data as DataEdgeData;
+  const [path, labelX, labelY] = getSmoothStepPath({
+    sourceX,
+    sourceY,
+    sourcePosition,
+    targetX,
+    targetY,
+    targetPosition,
+    borderRadius: 8,
+    offset: d.offset,
+  });
+  const packet = d.packet;
+  const timing = packet && {
+    animationDuration: `${packet.durationMs}ms`,
+    animationPlayState: packet.paused ? 'paused' : 'running',
+  };
+
+  return (
+    <>
+      <BaseEdge
+        id={id}
+        path={path}
+        markerEnd={markerEnd}
+        markerStart={markerStart}
+        label={label}
+        labelX={labelX}
+        labelY={labelY}
+      />
+      {packet && (
+        <path
+          key={`trail-${packet.run}`}
+          className="csd-edge-trail"
+          data-reverse={packet.reverse || undefined}
+          d={path}
+          pathLength={1}
+          style={timing}
+        />
+      )}
+      {packet && (
+        <EdgeLabelRenderer>
+          <div
+            key={`packet-${packet.run}`}
+            className="csd-packet"
+            data-reverse={packet.reverse || undefined}
+            style={{ offsetPath: `path('${path}')`, ...timing }}
+            onAnimationEnd={(event) => {
+              if (event.target === event.currentTarget) packet.onArrive();
+            }}
+          >
+            {packet.label}
+          </div>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  );
+}
+
+const EDGE_TYPES = { data: DataEdgeView };
 
 // ---------------------------------------------------------------------------
 // Theme
@@ -237,22 +401,44 @@ function ZoomControls() {
   );
 }
 
-export default function ArchitectureDiagram() {
+export default function ArchitectureDiagram<F extends string>({
+  spec,
+}: {
+  spec: DiagramSpec<F>;
+}) {
   return (
     <ReactFlowProvider>
-      <Diagram />
+      <Diagram spec={spec as DiagramSpec} />
     </ReactFlowProvider>
   );
 }
 
-function Diagram() {
+function Diagram({ spec }: { spec: DiagramSpec }) {
   const colorMode = useColorMode();
+  const ids = useId();
+  const { nodes: SYSTEM_NODES, edges: SYSTEM_EDGES, workflows: WORKFLOWS } = spec;
+  const FLOW_LABEL = spec.flowLabel;
+  const CATEGORY_LABEL = spec.categoryLabel;
+  const groups = spec.groups ?? [];
 
   const [view, setView] = useState<View>('system');
-  const [flow, setFlow] = useState<FlowId | null>(null);
-  const [workflowId, setWorkflowId] = useState<FlowId>('introspection');
+  const [flow, setFlow] = useState<string | null>(null);
+  const [workflowId, setWorkflowId] = useState<string>(WORKFLOWS[0].id);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const canvasRef = useRef<HTMLDivElement>(null);
+
+  const journey = useJourney(flow ? spec.journeys?.[flow] : undefined, SYSTEM_EDGES, canvasRef);
+  // A journey takes over the graph's emphasis from the static trace.
+  const journeyOn = view === 'system' && journey.index >= 0;
+
+  const labelOf = useCallback(
+    (id: string) =>
+      SYSTEM_NODES.find((n) => n.id === id)?.label ??
+      groups.find((g) => g.id === id)?.label ??
+      id,
+    [SYSTEM_NODES, groups],
+  );
 
   const workflow = WORKFLOWS.find((w) => w.id === workflowId) ?? WORKFLOWS[0];
 
@@ -272,36 +458,96 @@ function Diagram() {
       if (event.key === 'Escape') setFullscreen(false);
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    // The page behind would otherwise still scroll under the wheel.
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = overflow;
+    };
   }, [fullscreen]);
 
   // --- system view graph -------------------------------------------------
 
-  const systemNodes = useMemo<Node[]>(
-    () =>
-      SYSTEM_NODES.map((node) => ({
+  const { currentNode, visitedNodes } = journey;
+  const phaseOf = useCallback(
+    (id: string): ComponentNodeData['phase'] => {
+      if (!journeyOn) return undefined;
+      if (id === currentNode) return 'current';
+      return visitedNodes.has(id) ? 'visited' : undefined;
+    },
+    [journeyOn, currentNode, visitedNodes],
+  );
+
+  const systemNodes = useMemo<Node[]>(() => {
+    // React Flow wants a parent ahead of its children, and child positions
+    // relative to the parent. The data module uses absolute positions
+    // throughout so the grid stays readable there.
+    const groupNodes: Node[] = groups.map((group) => ({
+      id: group.id,
+      type: 'group',
+      position: group.position,
+      style: { width: group.size.width, height: group.size.height },
+      draggable: false,
+      connectable: false,
+      selectable: false,
+      data: {
+        label: group.label,
+        kind: group.kind,
+        category: group.category,
+        mono: false,
+        dimmed: flow !== null && !group.flows.includes(flow),
+        selected: selectedId === group.id,
+        phase: phaseOf(group.id),
+        onSelect: () => select(group.id),
+      } satisfies ComponentNodeData,
+    }));
+
+    const componentNodes: Node[] = SYSTEM_NODES.map((node) => {
+      const parent = node.group ? groups.find((g) => g.id === node.group) : undefined;
+      return {
         id: node.id,
         type: 'component',
-        position: node.position,
+        position: parent
+          ? { x: node.position.x - parent.position.x, y: node.position.y - parent.position.y }
+          : node.position,
+        ...(parent ? { parentId: parent.id, extent: 'parent' as const } : {}),
         draggable: false,
         connectable: false,
         data: {
           label: node.label,
           kind: node.kind,
           category: node.category,
+          mono: node.mono ?? false,
           dimmed: flow !== null && !node.flows.includes(flow),
           selected: selectedId === node.id,
+          phase: phaseOf(node.id),
           onSelect: () => select(node.id),
         } satisfies ComponentNodeData,
-      })),
-    [flow, selectedId, select],
-  );
+      };
+    });
 
+    return [...groupNodes, ...componentNodes];
+  }, [SYSTEM_NODES, groups, flow, selectedId, select, phaseOf]);
+
+  const { current: hop, doneEdges, durationMs, run, frozen, onArrive } = journey;
   const systemEdges = useMemo<Edge[]>(
     () =>
       SYSTEM_EDGES.map((edge) => {
         const active = flow !== null && edge.flows.includes(flow);
         const dimmed = flow !== null && !active;
+        const inFlight = journeyOn && hop?.edge === edge.id;
+
+        // With a journey under way the marching dashes would compete with the
+        // packet, so the path is instead drawn solid as the data covers it.
+        // Journey state outranks the trace's dimming, in case a hop crosses an
+        // edge the static trace does not include.
+        let className: string | undefined;
+        if (inFlight) className = 'csd-edge-current';
+        else if (journeyOn && doneEdges.has(edge.id)) className = 'csd-edge-done';
+        else if (dimmed) className = 'csd-edge-dimmed';
+        else if (active && !journeyOn) className = 'csd-edge-active';
+
         return {
           id: edge.id,
           source: edge.source,
@@ -309,14 +555,32 @@ function Diagram() {
           sourceHandle: `s-${edge.from}`,
           targetHandle: `t-${edge.to}`,
           label: edge.label,
-          type: 'smoothstep',
-          pathOptions: { offset: edge.offset ?? 20, borderRadius: 8 },
-          animated: active,
-          className: active ? 'csd-edge-active' : dimmed ? 'csd-edge-dimmed' : undefined,
+          type: 'data',
+          animated: active && !journeyOn,
+          className,
+          // Above its neighbours, so the packet is never painted under them.
+          zIndex: inFlight ? 1 : 0,
           markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+          ...(edge.both
+            ? { markerStart: { type: MarkerType.ArrowClosed, width: 16, height: 16, orient: 'auto-start-reverse' } }
+            : {}),
+          data: {
+            offset: edge.offset ?? 20,
+            packet:
+              inFlight && hop
+                ? {
+                    label: hop.payload,
+                    reverse: hop.reverse ?? false,
+                    durationMs,
+                    run,
+                    paused: frozen,
+                    onArrive,
+                  }
+                : undefined,
+          } satisfies DataEdgeData,
         };
       }),
-    [flow],
+    [SYSTEM_EDGES, flow, journeyOn, hop, doneEdges, durationMs, run, frozen, onArrive],
   );
 
   // --- workflow view graph ----------------------------------------------
@@ -377,7 +641,9 @@ function Diagram() {
     if (!selectedId) return null;
 
     if (view === 'system') {
-      const node = SYSTEM_NODES.find((n) => n.id === selectedId);
+      const node =
+        SYSTEM_NODES.find((n) => n.id === selectedId) ??
+        groups.find((g) => g.id === selectedId);
       if (!node) return null;
       return {
         name: node.label,
@@ -395,12 +661,13 @@ function Diagram() {
       kind: step.ownerLabel,
       body: step.detail,
     };
-  }, [selectedId, view, workflow]);
+  }, [SYSTEM_NODES, CATEGORY_LABEL, groups, selectedId, view, workflow]);
 
+  const hasJourneys = Object.keys(spec.journeys ?? {}).length > 0;
   const nodes = view === 'system' ? systemNodes : workflowNodes;
   const edges = view === 'system' ? systemEdges : workflowEdges;
 
-  return (
+  const root = (
     // `not-content` is Starlight's opt-out from its markdown styling. It is
     // load-bearing: Starlight styles every svg inside page content with
     // `max-width: 100%`, which collapses React Flow's per-edge svg elements to
@@ -435,10 +702,10 @@ function Diagram() {
 
         {view === 'system' ? (
           <div className="csd-group">
-            <span className="csd-group-label" id="csd-trace-label">
+            <span className="csd-group-label" id={`${ids}-trace`}>
               Trace
             </span>
-            <div className="csd-group" role="group" aria-labelledby="csd-trace-label">
+            <div className="csd-group" role="group" aria-labelledby={`${ids}-trace`}>
               <button
                 type="button"
                 className="csd-chip"
@@ -448,7 +715,7 @@ function Diagram() {
               >
                 Everything
               </button>
-              {(Object.keys(FLOW_LABEL) as FlowId[]).map((id) => (
+              {Object.keys(FLOW_LABEL).map((id) => (
                 <button
                   key={id}
                   type="button"
@@ -464,10 +731,10 @@ function Diagram() {
           </div>
         ) : (
           <div className="csd-group">
-            <span className="csd-group-label" id="csd-flow-label">
+            <span className="csd-group-label" id={`${ids}-flow`}>
               Workflow
             </span>
-            <div className="csd-group" role="group" aria-labelledby="csd-flow-label">
+            <div className="csd-group" role="group" aria-labelledby={`${ids}-flow`}>
               {WORKFLOWS.map((w) => (
                 <button
                   key={w.id}
@@ -508,7 +775,15 @@ function Diagram() {
         </p>
       )}
 
-      <div className="csd-canvas">
+      {view === 'system' && hasJourneys && (
+        <JourneyPlayer
+          journey={journey}
+          flowLabel={flow ? FLOW_LABEL[flow] : null}
+          labelOf={labelOf}
+        />
+      )}
+
+      <div className="csd-canvas" ref={canvasRef}>
         <ReactFlow
           // Remounting on a view change refits the viewport to the new graph.
           // The trace filter deliberately does not remount: it dims in place
@@ -517,6 +792,7 @@ function Diagram() {
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
           // React Flow re-declares `color-scheme` on its own container, so it
           // would otherwise follow the OS rather than Starlight's toggle.
           forceColorMode={colorMode}
@@ -537,20 +813,12 @@ function Diagram() {
         <section className="csd-panel" aria-label="Legend">
           <h3 className="csd-panel-title">Legend</h3>
           <ul className="csd-legend-list">
-            {(
-              [
-                ['service', 'var(--cat-service)', 'box'],
-                ['content', 'var(--cat-content)', 'box'],
-                ['store', 'var(--cat-store)', 'box'],
-                ['external', 'var(--cat-external)', 'dashed'],
-                ['actor', 'var(--cat-actor)', 'pill'],
-              ] as const
-            ).map(([category, swatch, shape]) => (
+            {(Object.keys(CATEGORY_LABEL) as Category[]).map((category) => (
               <li className="csd-legend-item" key={category}>
                 <span
                   className="csd-swatch"
-                  data-shape={shape}
-                  style={{ ['--swatch' as string]: swatch }}
+                  data-shape={SWATCH[category]}
+                  style={{ ['--swatch' as string]: `var(--cat-${category})` }}
                 />
                 {CATEGORY_LABEL[category]}
               </li>
@@ -578,7 +846,9 @@ function Diagram() {
           ) : (
             <p className="csd-detail-empty">
               {view === 'system'
-                ? 'Select a component to see what it does. Use Trace to follow one data path through the system.'
+                ? hasJourneys
+                  ? 'Select a component to see what it does. Use Trace to follow one data path through the system, then Play to watch the data travel along it.'
+                  : 'Select a component to see what it does. Use Trace to follow one data path through the system.'
                 : 'Select a step to see what happens in it.'}
             </p>
           )}
@@ -600,7 +870,7 @@ function Diagram() {
                 </tr>
               </thead>
               <tbody>
-                {SYSTEM_NODES.map((node) => (
+                {[...groups, ...SYSTEM_NODES].map((node) => (
                   <tr key={node.id}>
                     <td>{node.label}</td>
                     <td>{CATEGORY_LABEL[node.category]}</td>
@@ -634,5 +904,154 @@ function Diagram() {
         </div>
       </section>
     </div>
+  );
+
+  // Starlight's main pane sets `isolation: isolate`, which traps any z-index
+  // inside it below the fixed site header. Full screen has to leave that
+  // stacking context, so it renders into <body> instead. The canvas remounts on
+  // the way in and out, which refits it to the new size.
+  return fullscreen ? createPortal(root, document.body) : root;
+}
+
+// ---------------------------------------------------------------------------
+// Journey player
+// ---------------------------------------------------------------------------
+
+/**
+ * Transport controls, a scrubber with one segment per hop, and the narration
+ * for the hop in flight. Narration is a live region, so the journey can be
+ * followed without seeing the canvas at all.
+ */
+function JourneyPlayer({
+  journey,
+  flowLabel,
+  labelOf,
+}: {
+  journey: ReturnType<typeof useJourney>;
+  flowLabel: string | null;
+  labelOf: (id: string) => string;
+}) {
+  const { hops, index, current, arrived, finished, playing, speed, follow } = journey;
+  const ready = hops.length > 0;
+  const started = index >= 0;
+
+  let playText = 'Play';
+  if (playing) playText = 'Pause';
+  else if (finished) playText = 'Replay';
+  else if (started) playText = 'Resume';
+
+  return (
+    <section className="csd-player" aria-label="Data journey">
+      <div className="csd-player-bar">
+        <button
+          type="button"
+          className="csd-chip csd-play"
+          data-nodot
+          disabled={!ready}
+          onClick={playing ? journey.pause : journey.play}
+        >
+          <span aria-hidden="true">{playing ? '\u275a\u275a' : '\u25b6'}</span> {playText}
+        </button>
+        <button
+          type="button"
+          className="csd-chip"
+          data-nodot
+          disabled={!ready || index <= 0}
+          onClick={() => journey.step(index - 1)}
+          aria-label="Previous hop"
+        >
+          &lsaquo; Back
+        </button>
+        <button
+          type="button"
+          className="csd-chip"
+          data-nodot
+          disabled={!ready || finished}
+          onClick={() => journey.step(arrived || !started ? index + 1 : index)}
+          aria-label="Next hop"
+        >
+          Next &rsaquo;
+        </button>
+        <button
+          type="button"
+          className="csd-chip"
+          data-nodot
+          disabled={!started}
+          onClick={journey.reset}
+        >
+          Reset
+        </button>
+
+        {ready && (
+          <ol className="csd-scrubber" aria-label="Hops">
+            {hops.map((hop, i) => (
+              <li key={i}>
+                <button
+                  type="button"
+                  className="csd-scrub"
+                  data-state={
+                    i < index || (i === index && arrived)
+                      ? 'done'
+                      : i === index
+                        ? 'current'
+                        : undefined
+                  }
+                  aria-current={i === index ? 'step' : undefined}
+                  aria-label={`Hop ${i + 1}: ${hop.payload}, ${labelOf(hop.from)} to ${labelOf(hop.to)}`}
+                  title={`${i + 1}. ${hop.payload}`}
+                  onClick={() => journey.step(i)}
+                />
+              </li>
+            ))}
+          </ol>
+        )}
+
+        <button
+          type="button"
+          className="csd-chip"
+          data-nodot
+          aria-pressed={speed === 2}
+          onClick={() => journey.setSpeed(speed === 2 ? 1 : 2)}
+        >
+          2&times; speed
+        </button>
+        <button
+          type="button"
+          className="csd-chip"
+          data-nodot
+          aria-pressed={follow}
+          onClick={() => journey.setFollow(!follow)}
+          title="Move the camera with the data"
+        >
+          Follow
+        </button>
+      </div>
+
+      <p className="csd-narration" aria-live="polite">
+        {!flowLabel ? (
+          <>Choose a path under <strong>Trace</strong>, then press <strong>Play</strong> to watch the data move through it, one hop at a time.</>
+        ) : !ready ? (
+          <>{flowLabel} can be traced but has no journey to play yet.</>
+        ) : !current ? (
+          <>
+            Press <strong>Play</strong> to send one piece of data through{' '}
+            <strong>{flowLabel}</strong>: {hops.length} hops, starting with{' '}
+            <span className="csd-payload">{hops[0].payload}</span> leaving{' '}
+            {labelOf(hops[0].from)}.
+          </>
+        ) : (
+          <>
+            <span className="csd-narration-step">
+              {index + 1}/{hops.length}
+            </span>
+            <span className="csd-narration-route">
+              {labelOf(current.from)} &rarr; {labelOf(current.to)}
+            </span>
+            <span className="csd-payload">{current.payload}</span>
+            <span className="csd-narration-text">{current.caption}</span>
+          </>
+        )}
+      </p>
+    </section>
   );
 }
