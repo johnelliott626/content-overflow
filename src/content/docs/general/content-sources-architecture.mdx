@@ -1,0 +1,41 @@
+---
+title: Content Sources Architecture (Interactive)
+description: An interactive map of how data moves through content-sources-backend, from an upstream yum repository to a registered RHEL system.
+tableOfContents: false
+sidebar:
+  order: 2
+---
+
+import ArchitectureDiagram from '../../../components/diagram/ArchitectureDiagram.tsx';
+
+An interactive companion to the [Content Sources architecture
+page](/content-overflow/content-sources-backend/architecture/). The static
+diagrams there show the component inventory; this one lets you follow a single
+piece of data through it.
+
+**System** shows every component and how it is wired. Pick a path under
+*Trace* to dim everything that path does not touch — useful for answering "what
+actually happens when a repository is snapshotted?" without reading the whole
+graph. **Workflows** replays those same three paths as ordered steps.
+
+Select any box to see what it does. *Full screen* gives the graph more room,
+and the table underneath carries the same content as text.
+
+<ArchitectureDiagram client:only="react" />
+
+## Where this comes from
+
+The component graph follows `docs/architecture.md` and its Gaphor export in the
+upstream repository. The step sequences follow the workflow documents:
+
+- [Introspection](/content-overflow/content-sources-backend/workflows/introspection/) — learn what is in a repository without copying it
+- [Snapshotting](/content-overflow/content-sources-backend/workflows/snapshotting/) — freeze a full copy at a point in time
+- [Content Templates](/content-overflow/content-sources-backend/workflows/templates/) — combine snapshots into a baseline for systems
+- [Tasking system](/content-overflow/content-sources-backend/tasking-system/tasking-system/) — how the asynchronous work is queued and run
+
+:::note
+This page is authored in the Content Overflow repository, while the pages it
+describes are synced from `content-sources-backend` on every build. The diagram
+does not update itself when the upstream documents change — if the architecture
+moves, edit `src/components/diagram/diagram-data.ts`.
+:::

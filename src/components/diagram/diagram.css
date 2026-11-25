@@ -1,0 +1,652 @@
+/**
+ * Styles for the interactive architecture diagram.
+ *
+ * Colour roles are declared once as custom properties and referenced by role
+ * everywhere below, so the light/dark swap happens in one place.
+ *
+ * The three categorical hues are the first three slots of a validated
+ * categorical palette. Three is the cap, not a shortcut: a node-link diagram
+ * shows every pair of colours simultaneously, and a fourth slot drops at least
+ * one pair below the colour-vision separation floor. Everything past three
+ * folds into a neutral and is told apart by its label and its shape.
+ *
+ * Aqua sits below 3:1 against the light surface, so it is never load-bearing on
+ * its own: every node carries a visible text label, text is always an ink
+ * token rather than the category hue, and the legend names each category.
+ */
+
+.csd-root {
+  color-scheme: light;
+
+  --surface-1: #fcfcfb;
+  --surface-2: #ffffff;
+  --text-primary: #0b0b0b;
+  --text-secondary: #52514e;
+  --text-muted: #6f6e6a;
+  --line: #d8d7d2;
+  --line-strong: #a8a79f;
+  /* Edges carry the diagram's meaning, so they are ink rather than hairline. */
+  --edge: #77766f;
+
+  /* categorical slots 1-3 */
+  --cat-service: #2a78d6;
+  --cat-content: #eb6834;
+  --cat-store: #1baf7a;
+  /* the "other" fold */
+  --cat-external: #6f6e6a;
+  --cat-actor: #52514e;
+
+  --tint: 12%;
+
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 1.5rem 0;
+  color: var(--text-primary);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme='light'])) .csd-root {
+    color-scheme: dark;
+
+    --surface-1: #1a1a19;
+    --surface-2: #232322;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted: #9a998f;
+    --line: #3a3a38;
+    --line-strong: #6a6a66;
+    --edge: #97968f;
+
+    --cat-service: #3987e5;
+    --cat-content: #d95926;
+    --cat-store: #199e70;
+    --cat-external: #9a998f;
+    --cat-actor: #c3c2b7;
+
+    --tint: 20%;
+  }
+}
+
+:root[data-theme='dark'] .csd-root {
+  color-scheme: dark;
+
+  --surface-1: #1a1a19;
+  --surface-2: #232322;
+  --text-primary: #f0efec;
+  --text-secondary: #c3c2b7;
+  --text-muted: #9a998f;
+  --line: #3a3a38;
+  --line-strong: #6a6a66;
+  --edge: #97968f;
+
+  --cat-service: #3987e5;
+  --cat-content: #d95926;
+  --cat-store: #199e70;
+  --cat-external: #9a998f;
+  --cat-actor: #c3c2b7;
+
+  --tint: 20%;
+}
+
+/* --------------------------------------------------------------------- */
+/* Controls                                                              */
+/* --------------------------------------------------------------------- */
+
+.csd-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.csd-group {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+}
+
+.csd-group-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.csd-tabs {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-1);
+}
+
+.csd-tab,
+.csd-chip {
+  font: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+  cursor: pointer;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 0.375rem 0.75rem;
+  transition: background-color 120ms ease, color 120ms ease,
+    border-color 120ms ease;
+}
+
+.csd-chip {
+  border-color: var(--line);
+  background: var(--surface-1);
+}
+
+.csd-tab:hover,
+.csd-chip:hover {
+  color: var(--text-primary);
+  border-color: var(--line-strong);
+}
+
+.csd-tab[aria-selected='true'] {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.csd-chip[aria-pressed='true'] {
+  color: var(--text-primary);
+  font-weight: 600;
+  border-color: currentColor;
+  background: color-mix(in srgb, var(--chip-color, var(--line-strong)) var(--tint), var(--surface-1));
+}
+
+.csd-chip::before {
+  content: '';
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  vertical-align: baseline;
+  background: var(--chip-color, var(--line-strong));
+}
+
+.csd-chip[data-nodot]::before {
+  display: none;
+}
+
+.csd-tab:focus-visible,
+.csd-chip:focus-visible,
+.csd-node:focus-visible {
+  outline: 2px solid var(--cat-service);
+  outline-offset: 2px;
+}
+
+.csd-spacer {
+  flex: 1 1 auto;
+}
+
+/* --------------------------------------------------------------------- */
+/* Canvas                                                                */
+/* --------------------------------------------------------------------- */
+
+/*
+ * Starlight's prose column is sized for text, which leaves a 1300px-wide graph
+ * zoomed out past the point of being readable. Widen symmetrically into the
+ * page gutters once there is room for it; below that, the reader has pan, zoom,
+ * full screen and the table.
+ */
+@media (min-width: 72rem) {
+  .csd-root:not([data-fullscreen='true']) {
+    width: calc(100% + 8rem);
+    margin-inline: -4rem;
+  }
+}
+
+@media (min-width: 87.5rem) {
+  .csd-root:not([data-fullscreen='true']) {
+    width: calc(100% + 16rem);
+    margin-inline: -8rem;
+  }
+}
+
+.csd-canvas {
+  position: relative;
+  height: 620px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.csd-root[data-fullscreen='true'] {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  margin: 0;
+  padding: 1rem;
+  background: var(--surface-1);
+  overflow: auto;
+}
+
+.csd-root[data-fullscreen='true'] .csd-canvas {
+  height: calc(100vh - 11rem);
+}
+
+/* React Flow paints its own surface; keep it on ours. */
+.csd-canvas .react-flow__background {
+  background: var(--surface-1);
+}
+
+.csd-canvas .react-flow__controls-button {
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  fill: var(--text-secondary);
+}
+
+.csd-canvas .react-flow__controls-button:hover {
+  background: var(--surface-1);
+}
+
+.csd-canvas .react-flow__minimap {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.csd-canvas .react-flow__attribution {
+  background: transparent;
+  font-size: 10px;
+}
+
+.csd-canvas .react-flow__attribution a {
+  color: var(--text-muted);
+}
+
+/* --------------------------------------------------------------------- */
+/* Nodes                                                                 */
+/* --------------------------------------------------------------------- */
+
+.csd-node {
+  --accent: var(--cat-external);
+
+  /*
+   * With dragging, connecting and selection all turned off, React Flow marks
+   * the whole viewport `pointer-events: none` so the pane can handle panning.
+   * Re-enabling it on the node body alone gives both: drag the empty canvas to
+   * pan, click a node to select it.
+   */
+  pointer-events: auto;
+  position: relative;
+  box-sizing: border-box;
+  /* Matched to the 300px column pitch in diagram-data.ts, leaving 110px of
+     clear space between columns for edge labels. */
+  width: 190px;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  transition: opacity 150ms ease, box-shadow 150ms ease,
+    border-color 150ms ease, transform 150ms ease;
+}
+
+.csd-node[data-category='service'] { --accent: var(--cat-service); }
+.csd-node[data-category='content'] { --accent: var(--cat-content); }
+.csd-node[data-category='store']   { --accent: var(--cat-store); }
+.csd-node[data-category='external']{ --accent: var(--cat-external); }
+.csd-node[data-category='actor']   { --accent: var(--cat-actor); }
+
+/* Shape is the non-colour channel: actors are pills, upstream/platform
+   services are dashed, the service's own components are solid. */
+.csd-node[data-category='actor'] {
+  border-radius: 999px;
+  border-left-width: 1px;
+  border-style: dashed;
+  background: color-mix(in srgb, var(--accent) var(--tint), var(--surface-2));
+  text-align: center;
+}
+
+.csd-node[data-category='external'] {
+  border-style: dashed;
+  border-left-style: solid;
+}
+
+.csd-node:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+}
+
+.csd-node[data-selected='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.csd-node[data-dimmed='true'] {
+  opacity: 0.22;
+}
+
+.csd-node-label {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.csd-node-kind {
+  display: block;
+  margin-top: 0.125rem;
+  font-size: 0.6875rem;
+  line-height: 1.3;
+  color: var(--text-muted);
+}
+
+/* Handles are routing anchors, not interaction targets here. They sit beside
+   the node body rather than inside it, so they are scoped to the canvas. */
+.csd-canvas .react-flow__handle {
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* --------------------------------------------------------------------- */
+/* Workflow step nodes                                                   */
+/* --------------------------------------------------------------------- */
+
+.csd-step {
+  --accent: var(--cat-external);
+
+  /* See the note on .csd-node. */
+  pointer-events: auto;
+  box-sizing: border-box;
+  width: 230px;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid var(--line-strong);
+  border-top: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+  transition: box-shadow 150ms ease, border-color 150ms ease,
+    transform 150ms ease;
+}
+
+.csd-step[data-category='service'] { --accent: var(--cat-service); }
+.csd-step[data-category='content'] { --accent: var(--cat-content); }
+.csd-step[data-category='store']   { --accent: var(--cat-store); }
+.csd-step[data-category='external']{ --accent: var(--cat-external); }
+.csd-step[data-category='actor']   { --accent: var(--cat-actor); }
+
+.csd-step:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+}
+
+.csd-step[data-selected='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.csd-step-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.csd-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  font-size: 0.625rem;
+  font-weight: 700;
+  color: var(--surface-2);
+  background: var(--accent);
+}
+
+.csd-step-label {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* --------------------------------------------------------------------- */
+/* Edges                                                                 */
+/* --------------------------------------------------------------------- */
+
+.csd-canvas .react-flow__edge-path {
+  stroke: var(--edge);
+  stroke-width: 1.75;
+}
+
+.csd-canvas .react-flow__edge.csd-edge-dimmed .react-flow__edge-path {
+  stroke-opacity: 0.15;
+}
+
+.csd-canvas .react-flow__edge.csd-edge-active .react-flow__edge-path {
+  stroke: var(--cat-service);
+  stroke-width: 2;
+}
+
+.csd-canvas .react-flow__edge-text {
+  fill: var(--text-secondary);
+  font-size: 10px;
+}
+
+.csd-canvas .react-flow__edge-textbg {
+  fill: var(--surface-1);
+}
+
+.csd-canvas .react-flow__edge.csd-edge-dimmed .react-flow__edge-text,
+.csd-canvas .react-flow__edge.csd-edge-dimmed .react-flow__edge-textbg {
+  opacity: 0.15;
+}
+
+/* --------------------------------------------------------------------- */
+/* Legend + detail panel                                                 */
+/* --------------------------------------------------------------------- */
+
+.csd-below {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (max-width: 50rem) {
+  .csd-below {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.csd-panel {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-1);
+  padding: 0.75rem 0.875rem;
+}
+
+.csd-panel-title {
+  margin: 0 0 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.csd-legend-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.csd-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+/*
+ * A miniature of the node it stands for rather than a plain colour chip: the
+ * accent bar, the border style and the silhouette all carry over, so the shape
+ * channel that distinguishes actors and upstream services is legible here too.
+ * At 12px square a dashed border around a solid fill just reads as a blob.
+ */
+.csd-swatch {
+  width: 1.5rem;
+  height: 1rem;
+  flex: none;
+  box-sizing: border-box;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--swatch);
+  background: var(--surface-2);
+}
+
+.csd-swatch[data-shape='dashed'] {
+  border-style: dashed;
+  border-left-style: solid;
+}
+
+.csd-swatch[data-shape='pill'] {
+  border-radius: 999px;
+  border: 1px dashed var(--swatch);
+  background: color-mix(in srgb, var(--swatch) var(--tint), var(--surface-2));
+}
+
+.csd-detail-name {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.csd-detail-kind {
+  margin: 0.125rem 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.csd-detail-body {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.csd-detail-empty {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.csd-detail-flows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin-top: 0.625rem;
+}
+
+.csd-flow-tag {
+  font-size: 0.6875rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--text-secondary);
+}
+
+.csd-trigger {
+  margin: 0 0 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.csd-trigger strong {
+  color: var(--text-primary);
+}
+
+/* --------------------------------------------------------------------- */
+/* Table fallback — identity never rests on colour alone                 */
+/* --------------------------------------------------------------------- */
+
+.csd-table-wrap {
+  overflow-x: auto;
+}
+
+.csd-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.csd-table th,
+.csd-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.375rem 0.625rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.csd-table th {
+  font-size: 0.6875rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.csd-table td {
+  color: var(--text-secondary);
+}
+
+.csd-table td:first-child {
+  color: var(--text-primary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .csd-node,
+  .csd-step,
+  .csd-tab,
+  .csd-chip {
+    transition: none;
+  }
+
+  .csd-canvas .react-flow__edge-path {
+    animation: none !important;
+  }
+}
