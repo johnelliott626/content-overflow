@@ -1,5 +1,6 @@
 // @ts-check
 import { defineConfig } from "astro/config";
+import react from "@astrojs/react";
 import starlight from "@astrojs/starlight";
 
 import { sources } from "./docs.sources.mjs";
@@ -16,7 +17,18 @@ export default defineConfig({
   site,
   base: base || undefined,
   trailingSlash: "always",
+  vite: {
+    optimizeDeps: {
+      // React ships `react-dom/client` as CommonJS. The production build
+      // converts it, but `astro dev` serves modules as native ESM, and without
+      // pre-bundling the browser cannot read a named `createRoot` export off a
+      // CJS file -- every React island then fails to hydrate in dev only.
+      include: ["react", "react-dom", "react-dom/client"],
+    },
+  },
   integrations: [
+    // Interactive diagrams are React islands; see src/components/diagram/.
+    react(),
     starlight({
       title: siteName,
       description:
