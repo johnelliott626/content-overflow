@@ -19,6 +19,11 @@ boxes are topics, and the green region is PostgreSQL with the tables each
 component writes. The three evaluator deployments share one box, fed by the
 three topics they consume.
 
+The graph is laid out in bands by where things run: the other
+console.redhat.com applications along the top, the shared platform Kafka below
+them, and the patchman-engine application at the bottom, with its database
+inside it. Select a band's caption for what it holds.
+
 **System** shows the whole graph. Pick a path under *Trace* to dim everything
 that path does not touch, then press **Play** to watch one piece of data travel
 through it: a labelled packet moves edge by edge, drawing the route as it goes,

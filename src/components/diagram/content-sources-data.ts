@@ -19,6 +19,7 @@ import type {
   ComponentEdge,
   ComponentNode,
   DiagramSpec,
+  GroupNode,
   Hop,
   Workflow,
 } from './types';
@@ -30,6 +31,53 @@ export type FlowId = 'introspection' | 'snapshot' | 'template';
 // System view
 // ---------------------------------------------------------------------------
 
+/*
+ * Grouped by where things run: the shared console platform services along the
+ * top, this application (its API, workers and stores) on the left, and Pulp
+ * with its object storage beside it, since the Pulp team runs it separately.
+ * Candlepin, the upstream repository and the actors belong to none of these.
+ *
+ * Columns are a 300px pitch; the API's calls up to the platform each run in
+ * their own lane (`centerY`) between the two bands.
+ */
+const C = [0, 300, 600, 900, 1200] as const;
+
+const GROUPS: GroupNode<FlowId>[] = [
+  {
+    id: 'platform',
+    label: 'Hybrid Cloud Console platform',
+    kind: 'shared platform services',
+    category: 'external',
+    detail:
+      'Services every console application relies on, run by the platform rather than by Content Sources. The API calls them on the request path: RBAC for every permission check, the feature service for entitlements, Roadmap for package search, and Kafka for notifications.',
+    flows: [],
+    position: { x: 270, y: -40 },
+    size: { width: 1150, height: 120 },
+  },
+  {
+    id: 'backend',
+    label: 'content-sources-backend',
+    kind: 'this application',
+    category: 'service',
+    detail:
+      'What this repository deploys: the API and the task workers as separate deployments (at least 3 pods each, ~30 MB and ~35 MB), with the application\u2019s own PostgreSQL database and Redis cache. The database is also the task queue, so the API and workers share nothing else.',
+    flows: ['introspection', 'snapshot', 'template'],
+    position: { x: 270, y: 200 },
+    size: { width: 550, height: 510 },
+  },
+  {
+    id: 'pulp_svc',
+    label: 'Pulp',
+    kind: 'run by the Pulp team',
+    category: 'content',
+    detail:
+      'A separate service maintained by the Pulp team: its own database, API server, content server and workers, with the artifacts it downloads kept in object storage. Content Sources drives it over its API; registered systems download from its content server directly. If its database is lost it must be restored from backup.',
+    flows: ['snapshot', 'template'],
+    position: { x: 930, y: 400 },
+    size: { width: 550, height: 140 },
+  },
+];
+
 const SYSTEM_NODES: ComponentNode<FlowId>[] = [
   {
     id: 'user',
@@ -39,7 +87,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     detail:
       'A system administrator working in the Hybrid Cloud Console, or another service such as Image Builder calling the API directly. Defines repositories and templates and searches package data.',
     flows: ['introspection', 'snapshot', 'template'],
-    position: { x: 0, y: 260 },
+    position: { x: C[0], y: 280 },
   },
   {
     id: 'system',
@@ -49,70 +97,76 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     detail:
       'A RHEL host registered against a content template. It resolves its repository configuration through Candlepin and then pulls RPMs directly from the Pulp content server.',
     flows: ['template'],
-    position: { x: 900, y: 830 },
+    position: { x: 960, y: 800 },
   },
 
   {
     id: 'api',
     label: 'Repositories API',
     kind: 'Go · HTTP',
+    group: 'backend',
     category: 'service',
     detail:
       'The content-sources-backend API server, served under /api/content-sources/v1/. It validates input, enforces access through RBAC, reads and writes the database, and enqueues asynchronous work instead of doing it inline. It also reaches the upstream repository directly to validate a URL at the point a repository is added. Recommended minimum of 3 pods, ~30 MB each.',
     flows: ['introspection', 'snapshot', 'template'],
-    position: { x: 300, y: 260 },
+    position: { x: C[1], y: 280 },
   },
   {
     id: 'workers',
     label: 'Task Workers',
     kind: 'Go · worker pool',
+    group: 'backend',
     category: 'service',
     detail:
       'A separate process running a pool of worker goroutines plus a heartbeat listener. Each worker dequeues a task, runs its registered handler (introspect, snapshot, update-template-content, …) and marks it finished. Tasks are written to be idempotent so a timed-out task can be requeued. Recommended minimum of 3 pods, ~35 MB each.',
     flows: ['introspection', 'snapshot', 'template'],
-    position: { x: 600, y: 450 },
+    position: { x: C[2], y: 460 },
   },
 
   {
     id: 'psql',
     label: 'PostgreSQL',
     kind: 'Database + task queue',
+    group: 'backend',
     category: 'store',
     detail:
       'Holds every piece of user data — repository configurations, introspected package and advisory metadata, snapshots and templates — and doubles as the task queue. The API enqueues into it, workers block on a dequeue against it, and task cancellation rides a Postgres NOTIFY channel. Losing it means losing all user data; it must be restored from backup.',
     flows: ['introspection', 'snapshot', 'template'],
-    position: { x: 600, y: 260 },
+    position: { x: C[2], y: 280 },
   },
   {
     id: 'redis',
     label: 'Redis',
     kind: 'Cache',
+    group: 'backend',
     category: 'store',
     detail:
       'Caches RBAC responses to keep permission checks off the critical path. If it is unavailable the API still works, just with higher latency while the cache refills.',
     flows: [],
-    position: { x: 600, y: 0 },
+    position: { x: C[1], y: 620 },
   },
   {
     id: 's3',
     label: 'Central S3 Bucket',
     kind: 'Object storage',
+    group: 'pulp_svc',
     category: 'store',
     detail:
       'Where Pulp puts the artifacts it downloads — the RPMs themselves and the generated repository metadata. This is the bulk of what a snapshot actually costs to keep.',
     flows: ['snapshot', 'template'],
-    position: { x: 1200, y: 450 },
+    position: { x: 1260, y: 460 },
   },
 
   {
     id: 'pulp',
     label: 'Pulp',
     kind: 'Content service',
+    group: 'pulp_svc',
     category: 'content',
     detail:
       'The versioning engine behind snapshots, maintained by the Pulp team and driven through the Zest OpenAPI client. Content Sources creates Domains, Remotes, Repositories, Publications and Distributions in it. Pulp itself is a database, an API server, a content server and its own workers.',
     flows: ['snapshot', 'template'],
-    position: { x: 900, y: 450 },
+    position: { x: 960, y: 460 },
   },
   {
     id: 'candlepin',
@@ -122,7 +176,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     detail:
       'Represents a content template to registered systems. A template becomes a Candlepin Environment holding Content objects, attached to a Product and Pool. Assigning a system to that environment is what makes the system pull from the snapshot.',
     flows: ['template'],
-    position: { x: 900, y: 640 },
+    position: { x: C[2], y: 800 },
   },
 
   {
@@ -133,74 +187,80 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     detail:
       'The upstream repository being tracked — a Red Hat CDN repository or a third-party URL. This is where all content originates. Introspection reads only its metadata; snapshotting copies its RPMs.',
     flows: ['introspection', 'snapshot'],
-    position: { x: 0, y: 640 },
+    position: { x: C[0], y: 460 },
   },
   {
     id: 'rbac',
     label: 'RBAC Service',
     kind: 'Platform',
+    group: 'platform',
     category: 'external',
     detail:
       'insights-rbac. Answers whether the requesting principal may perform the action. If it is unavailable, user actions cannot be performed at all.',
     flows: [],
-    position: { x: 900, y: 40 },
+    position: { x: C[2], y: 0 },
   },
   {
     id: 'notifications',
     label: 'Notifications',
     kind: 'Platform · Kafka',
+    group: 'platform',
     category: 'external',
     detail:
       'Kafka carries events for repository and template changes to the platform notifications service, which is what ultimately emails the user. Kafka is used only for notifications — it is no longer part of the tasking path.',
     flows: [],
-    position: { x: 300, y: 0 },
+    position: { x: C[1], y: 0 },
   },
   {
     id: 'roadmap',
     label: 'Roadmap API',
     kind: 'Platform',
+    group: 'platform',
     category: 'external',
     detail:
       'Consumes package search results together with their originating package sources.',
     flows: [],
-    position: { x: 1200, y: 80 },
+    position: { x: C[3], y: 0 },
   },
   {
     id: 'feature',
     label: 'Feature Service API',
     kind: 'Platform',
+    group: 'platform',
     category: 'external',
     detail:
       'Checks whether the requesting account is entitled to RHEL content.',
     flows: [],
-    position: { x: 1200, y: 190 },
+    position: { x: C[4], y: 0 },
   },
 ];
 
 const SYSTEM_EDGES: ComponentEdge<FlowId>[] = [
   { id: 'user-api', source: 'user', target: 'api', label: 'HTTPS', flows: ['introspection', 'snapshot', 'template'], from: 'right', to: 'left' },
 
-  // The API's calls out to the platform. Each gets its own lane.
+  // The API's calls up to the platform. Each gets its own lane.
   { id: 'api-notifications', source: 'api', target: 'notifications', label: 'events', flows: [], from: 'top', to: 'bottom' },
   { id: 'notifications-user', source: 'notifications', target: 'user', label: 'email', flows: [], from: 'left', to: 'top' },
-  { id: 'api-redis', source: 'api', target: 'redis', flows: [], from: 'top', to: 'bottom', offset: 40 },
-  { id: 'api-rbac', source: 'api', target: 'rbac', flows: [], from: 'top', to: 'bottom', offset: 78 },
-  { id: 'api-roadmap', source: 'api', target: 'roadmap', flows: [], from: 'top', to: 'bottom', offset: 116 },
-  { id: 'api-feature', source: 'api', target: 'feature', flows: [], from: 'top', to: 'left', offset: 154 },
+  { id: 'api-rbac', source: 'api', target: 'rbac', flows: [], from: 'top', to: 'bottom', centerY: 120 },
+  { id: 'api-roadmap', source: 'api', target: 'roadmap', flows: [], from: 'top', to: 'bottom', centerY: 145 },
+  { id: 'api-feature', source: 'api', target: 'feature', flows: [], from: 'top', to: 'bottom', centerY: 170 },
+  { id: 'api-redis', source: 'api', target: 'redis', flows: [], from: 'bottom', to: 'top' },
 
   // The spine: request in, task queued, worker picks it up, content moves.
   { id: 'api-psql', source: 'api', target: 'psql', label: 'enqueue \u00b7 r/w', flows: ['introspection', 'snapshot', 'template'], from: 'right', to: 'left' },
-  { id: 'psql-workers', source: 'psql', target: 'workers', label: 'dequeue', flows: ['introspection', 'snapshot', 'template'], from: 'bottom', to: 'top' },
-  { id: 'workers-psql', source: 'workers', target: 'psql', label: 'results', flows: ['introspection', 'snapshot', 'template'], from: 'right', to: 'right' },
+  { id: 'psql-workers', source: 'psql', target: 'workers', label: 'dequeue', flows: ['introspection', 'snapshot', 'template'], from: 'bottom', to: 'top', labelShift: { y: 22 } },
+  { id: 'workers-psql', source: 'workers', target: 'psql', label: 'results', flows: ['introspection', 'snapshot', 'template'], from: 'top', to: 'bottom', labelShift: { y: -22 } },
   { id: 'workers-yum', source: 'workers', target: 'yum', label: 'repodata', flows: ['introspection'], from: 'left', to: 'right' },
   { id: 'workers-pulp', source: 'workers', target: 'pulp', label: 'snapshot (Zest)', flows: ['snapshot', 'template'], from: 'right', to: 'left' },
-  { id: 'workers-candlepin', source: 'workers', target: 'candlepin', label: 'template entities', flows: ['template'], from: 'bottom', to: 'left' },
-  { id: 'pulp-yum', source: 'pulp', target: 'yum', label: 'sync RPMs', flows: ['snapshot'], from: 'bottom', to: 'bottom', offset: 60 },
+  { id: 'workers-candlepin', source: 'workers', target: 'candlepin', label: 'template entities', flows: ['template'], from: 'bottom', to: 'top' },
+  // Under the backend, so it does not cut through it. Both ends point down, so
+  // the run is set by `offset` from the lower end rather than by a lane.
+  { id: 'pulp-yum', source: 'pulp', target: 'yum', label: 'sync RPMs', flows: ['snapshot'], from: 'bottom', to: 'bottom', offset: 225 },
   { id: 'pulp-s3', source: 'pulp', target: 's3', label: 'artifacts', flows: ['snapshot', 'template'], from: 'right', to: 'left' },
 
   // A registered host resolves its config through Candlepin, then pulls content.
-  { id: 'system-candlepin', source: 'system', target: 'candlepin', label: 'rhc connect', flows: ['template'], from: 'top', to: 'bottom' },
-  { id: 'system-pulp', source: 'system', target: 'pulp', label: 'dnf install', flows: ['template'], from: 'right', to: 'right' },
+  { id: 'system-candlepin', source: 'system', target: 'candlepin', label: 'rhc connect', flows: ['template'], from: 'left', to: 'right' },
+  { id: 'system-pulp', source: 'system', target: 'pulp', label: 'dnf install', flows: ['template'], from: 'top', to: 'bottom' },
 ];
 
 // ---------------------------------------------------------------------------
@@ -508,6 +568,7 @@ const CATEGORY_LABEL: Record<Category, string> = {
 
 export const contentSourcesDiagram: DiagramSpec<FlowId> = {
   nodes: SYSTEM_NODES,
+  groups: GROUPS,
   edges: SYSTEM_EDGES,
   workflows: WORKFLOWS,
   journeys: JOURNEYS,

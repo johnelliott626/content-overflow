@@ -22,7 +22,16 @@
  * Colour decisions are documented in `diagram.css`.
  */
 
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   Background,
@@ -79,20 +88,51 @@ const SIDES: ReadonlyArray<readonly [Side, Position]> = [
 ];
 
 /**
+ * Where on its side each handle sits, so that data going in and data coming
+ * out of the same side never share a line.
+ *
+ * The split is mirrored so that edges between aligned nodes stay straight:
+ * downward edges run on the right-hand line (bottom source, top target at
+ * 60%), upward ones on the left (40%); rightward edges on the upper line,
+ * leftward ones on the lower. A Kafka topic whose producer and consumer both
+ * sit below it then shows two parallel lines rather than one ambiguous one.
+ *
+ * Sideways offsets are fixed pixels from the top rather than percentages, so
+ * nodes in one row line up even when a wrapped label makes one taller.
+ */
+const ANCHOR_OFFSET: Record<Side, { source: CSSProperties; target: CSSProperties }> = {
+  top: { source: { left: '40%' }, target: { left: '60%' } },
+  bottom: { source: { left: '60%' }, target: { left: '40%' } },
+  right: { source: { top: 22 }, target: { top: 34 } },
+  left: { source: { top: 34 }, target: { top: 22 } },
+};
+
+/**
  * A source and a target handle on each side.
  *
  * Every edge names the side it leaves from and the side it arrives at, which
  * is what keeps a hand-placed graph from routing its edges through unrelated
  * boxes. They are invisible and non-interactive: this diagram is read, not
- * rewired.
+ * rewired. A group keeps both at the middle of each side: on a box that large
+ * a split would put them hundreds of pixels apart.
  */
-function Anchors() {
+function Anchors({ centered = false }: { centered?: boolean }) {
   return (
     <>
       {SIDES.map(([name, position]) => (
         <Fragment key={name}>
-          <Handle type="source" id={`s-${name}`} position={position} />
-          <Handle type="target" id={`t-${name}`} position={position} />
+          <Handle
+            type="source"
+            id={`s-${name}`}
+            position={position}
+            style={centered ? undefined : ANCHOR_OFFSET[name].source}
+          />
+          <Handle
+            type="target"
+            id={`t-${name}`}
+            position={position}
+            style={centered ? undefined : ANCHOR_OFFSET[name].target}
+          />
         </Fragment>
       ))}
     </>
@@ -195,7 +235,7 @@ function GroupNodeView({ data }: NodeProps) {
       data-dimmed={d.dimmed || undefined}
       data-selected={d.selected || undefined}
     >
-      <Anchors />
+      <Anchors centered />
       <button
         type="button"
         className="csd-group-caption"
@@ -226,11 +266,18 @@ interface Packet {
   /** Changes on every hop start, which restarts the animation. */
   run: number;
   paused: boolean;
+  /** Held at its start for the camera: kept out of sight until it sets off. */
+  waiting: boolean;
+  /** Travel time already covered this hop, for a packet that remounts. */
+  elapsed: () => number;
   onArrive: () => void;
 }
 
 interface DataEdgeData extends Record<string, unknown> {
   offset: number;
+  centerX?: number;
+  centerY?: number;
+  labelShift?: { x?: number; y?: number };
   packet?: Packet;
 }
 
@@ -265,9 +312,11 @@ function DataEdgeView({
     targetPosition,
     borderRadius: 8,
     offset: d.offset,
+    centerX: d.centerX,
+    centerY: d.centerY,
   });
   const packet = d.packet;
-  const timing = packet && {
+  const timing: CSSProperties | undefined = packet && {
     animationDuration: `${packet.durationMs}ms`,
     animationPlayState: packet.paused ? 'paused' : 'running',
   };
@@ -280,35 +329,70 @@ function DataEdgeView({
         markerEnd={markerEnd}
         markerStart={markerStart}
         label={label}
-        labelX={labelX}
-        labelY={labelY}
+        labelX={labelX + (d.labelShift?.x ?? 0)}
+        labelY={labelY + (d.labelShift?.y ?? 0)}
       />
       {packet && (
-        <path
-          key={`trail-${packet.run}`}
-          className="csd-edge-trail"
-          data-reverse={packet.reverse || undefined}
-          d={path}
-          pathLength={1}
-          style={timing}
-        />
+        <TrailView key={`trail-${packet.run}`} packet={packet} path={path} timing={timing} />
       )}
       {packet && (
         <EdgeLabelRenderer>
-          <div
-            key={`packet-${packet.run}`}
-            className="csd-packet"
-            data-reverse={packet.reverse || undefined}
-            style={{ offsetPath: `path('${path}')`, ...timing }}
-            onAnimationEnd={(event) => {
-              if (event.target === event.currentTarget) packet.onArrive();
-            }}
-          >
-            {packet.label}
-          </div>
+          <PacketView key={`packet-${packet.run}`} packet={packet} path={path} timing={timing} />
         </EdgeLabelRenderer>
       )}
     </>
+  );
+}
+
+/**
+ * The moving pill. Its start offset is fixed when it mounts: zero for a fresh
+ * hop, or the hop clock's elapsed time if React Flow remounted it mid-flight,
+ * so it carries on from where it was rather than running the edge again.
+ */
+function PacketView({
+  packet,
+  path,
+  timing,
+}: {
+  packet: Packet;
+  path: string;
+  timing: CSSProperties | undefined;
+}) {
+  const [delay] = useState(() => -Math.min(packet.elapsed(), packet.durationMs));
+  return (
+    <div
+      className="csd-packet"
+      data-reverse={packet.reverse || undefined}
+      data-waiting={packet.waiting || undefined}
+      style={{ offsetPath: `path('${path}')`, ...timing, animationDelay: `${delay}ms` }}
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget) packet.onArrive();
+      }}
+    >
+      {packet.label}
+    </div>
+  );
+}
+
+/** The route painted behind the packet; resumes like `PacketView` does. */
+function TrailView({
+  packet,
+  path,
+  timing,
+}: {
+  packet: Packet;
+  path: string;
+  timing: CSSProperties | undefined;
+}) {
+  const [delay] = useState(() => -Math.min(packet.elapsed(), packet.durationMs));
+  return (
+    <path
+      className="csd-edge-trail"
+      data-reverse={packet.reverse || undefined}
+      d={path}
+      pathLength={1}
+      style={{ ...timing, animationDelay: `${delay}ms` }}
+    />
   );
 }
 
@@ -428,7 +512,32 @@ function Diagram({ spec }: { spec: DiagramSpec }) {
   const [fullscreen, setFullscreen] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
 
-  const journey = useJourney(flow ? spec.journeys?.[flow] : undefined, SYSTEM_EDGES, canvasRef);
+  // Where a node is, from the diagram's own absolute coordinates. Size comes
+  // from the element's offset box, which no viewport transform affects.
+  const nodeRect = useCallback(
+    (id: string) => {
+      const group = groups.find((g) => g.id === id);
+      if (group) return { ...group.position, ...group.size };
+      const node = SYSTEM_NODES.find((n) => n.id === id);
+      if (!node) return null;
+      const el = canvasRef.current?.querySelector<HTMLElement>(
+        `.react-flow__node[data-id="${CSS.escape(id)}"]`,
+      );
+      return {
+        ...node.position,
+        width: el?.offsetWidth || 190,
+        height: el?.offsetHeight || 52,
+      };
+    },
+    [SYSTEM_NODES, groups],
+  );
+
+  const journey = useJourney(
+    flow ? spec.journeys?.[flow] : undefined,
+    SYSTEM_EDGES,
+    canvasRef,
+    nodeRect,
+  );
   // A journey takes over the graph's emphasis from the static trace.
   const journeyOn = view === 'system' && journey.index >= 0;
 
@@ -483,25 +592,38 @@ function Diagram({ spec }: { spec: DiagramSpec }) {
     // React Flow wants a parent ahead of its children, and child positions
     // relative to the parent. The data module uses absolute positions
     // throughout so the grid stays readable there.
-    const groupNodes: Node[] = groups.map((group) => ({
-      id: group.id,
-      type: 'group',
-      position: group.position,
-      style: { width: group.size.width, height: group.size.height },
-      draggable: false,
-      connectable: false,
-      selectable: false,
-      data: {
-        label: group.label,
-        kind: group.kind,
-        category: group.category,
-        mono: false,
-        dimmed: flow !== null && !group.flows.includes(flow),
-        selected: selectedId === group.id,
-        phase: phaseOf(group.id),
-        onSelect: () => select(group.id),
-      } satisfies ComponentNodeData,
-    }));
+    // Groups may nest, so each is placed after its parent.
+    const depth = (id: string | undefined): number => {
+      const group = groups.find((g) => g.id === id);
+      return group ? 1 + depth(group.group) : 0;
+    };
+    const groupNodes: Node[] = [...groups]
+      .sort((a, b) => depth(a.id) - depth(b.id))
+      .map((group) => {
+        const parent = group.group ? groups.find((g) => g.id === group.group) : undefined;
+        return {
+          id: group.id,
+          type: 'group',
+          position: parent
+            ? { x: group.position.x - parent.position.x, y: group.position.y - parent.position.y }
+            : group.position,
+          ...(parent ? { parentId: parent.id, extent: 'parent' as const } : {}),
+          style: { width: group.size.width, height: group.size.height },
+          draggable: false,
+          connectable: false,
+          selectable: false,
+          data: {
+            label: group.label,
+            kind: group.kind,
+            category: group.category,
+            mono: false,
+            dimmed: flow !== null && !group.flows.includes(flow),
+            selected: selectedId === group.id,
+            phase: phaseOf(group.id),
+            onSelect: () => select(group.id),
+          } satisfies ComponentNodeData,
+        };
+      });
 
     const componentNodes: Node[] = SYSTEM_NODES.map((node) => {
       const parent = node.group ? groups.find((g) => g.id === node.group) : undefined;
@@ -530,7 +652,7 @@ function Diagram({ spec }: { spec: DiagramSpec }) {
     return [...groupNodes, ...componentNodes];
   }, [SYSTEM_NODES, groups, flow, selectedId, select, phaseOf]);
 
-  const { current: hop, doneEdges, durationMs, run, frozen, onArrive } = journey;
+  const { current: hop, doneEdges, durationMs, run, frozen, cameraReady, elapsed, onArrive } = journey;
   const systemEdges = useMemo<Edge[]>(
     () =>
       SYSTEM_EDGES.map((edge) => {
@@ -558,14 +680,15 @@ function Diagram({ spec }: { spec: DiagramSpec }) {
           type: 'data',
           animated: active && !journeyOn,
           className,
-          // Above its neighbours, so the packet is never painted under them.
-          zIndex: inFlight ? 1 : 0,
           markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
           ...(edge.both
             ? { markerStart: { type: MarkerType.ArrowClosed, width: 16, height: 16, orient: 'auto-start-reverse' } }
             : {}),
           data: {
             offset: edge.offset ?? 20,
+            centerX: edge.centerX,
+            centerY: edge.centerY,
+            labelShift: edge.labelShift,
             packet:
               inFlight && hop
                 ? {
@@ -573,14 +696,17 @@ function Diagram({ spec }: { spec: DiagramSpec }) {
                     reverse: hop.reverse ?? false,
                     durationMs,
                     run,
-                    paused: frozen,
+                    // Held at its start while the camera catches up.
+                    paused: frozen || !cameraReady,
+                    waiting: !cameraReady,
+                    elapsed,
                     onArrive,
                   }
                 : undefined,
           } satisfies DataEdgeData,
         };
       }),
-    [SYSTEM_EDGES, flow, journeyOn, hop, doneEdges, durationMs, run, frozen, onArrive],
+    [SYSTEM_EDGES, flow, journeyOn, hop, doneEdges, durationMs, run, frozen, cameraReady, elapsed, onArrive],
   );
 
   // --- workflow view graph ----------------------------------------------
@@ -647,7 +773,8 @@ function Diagram({ spec }: { spec: DiagramSpec }) {
       if (!node) return null;
       return {
         name: node.label,
-        kind: `${CATEGORY_LABEL[node.category]} · ${node.kind}`,
+        // A group's colour slot says what it holds, not what it is.
+        kind: `${'size' in node ? 'Group' : CATEGORY_LABEL[node.category]} · ${node.kind}`,
         body: node.detail,
         flows: node.flows,
       };
@@ -793,6 +920,12 @@ function Diagram({ spec }: { spec: DiagramSpec }) {
           edges={edges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
+          // Panning or zooming by hand means the reader wants the camera, so
+          // Follow lets go rather than dragging it back. Moves made by the
+          // follow loop itself carry no event.
+          onMoveStart={(event) => {
+            if (event && journey.follow && journeyOn) journey.setFollow(false);
+          }}
           // React Flow re-declares `color-scheme` on its own container, so it
           // would otherwise follow the OS rather than Starlight's toggle.
           forceColorMode={colorMode}
@@ -873,7 +1006,7 @@ function Diagram({ spec }: { spec: DiagramSpec }) {
                 {[...groups, ...SYSTEM_NODES].map((node) => (
                   <tr key={node.id}>
                     <td>{node.label}</td>
-                    <td>{CATEGORY_LABEL[node.category]}</td>
+                    <td>{'size' in node ? 'Group' : CATEGORY_LABEL[node.category]}</td>
                     <td>{node.detail}</td>
                   </tr>
                 ))}

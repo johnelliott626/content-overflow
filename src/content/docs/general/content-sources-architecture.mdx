@@ -13,6 +13,13 @@ page](/content-overflow/content-sources-backend/architecture/). The static
 diagrams there show the component inventory; this one lets you follow a single
 piece of data through it.
 
+Components are grouped by where they run: the shared Hybrid Cloud Console
+platform services along the top, content-sources-backend itself (its API,
+workers, PostgreSQL and Redis), and Pulp with its S3 storage, which the Pulp
+team runs separately. Candlepin, the upstream repository and the people and
+systems using it sit outside all three. Select a group's caption for what it
+holds.
+
 **System** shows every component and how it is wired. Pick a path under
 *Trace* to dim everything that path does not touch — useful for answering "what
 actually happens when a repository is snapshotted?" without reading the whole

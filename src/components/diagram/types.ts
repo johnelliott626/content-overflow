@@ -40,8 +40,9 @@ export interface ComponentNode<F extends string = string> {
 }
 
 /**
- * A labelled region that contains other nodes, e.g. a database holding
- * several tables. It is selectable like a node and edges may attach to it.
+ * A labelled region that contains other nodes: what runs together, e.g. one
+ * application's deployments, or a database holding several tables. It is
+ * selectable like a node, edges may attach to it, and groups may nest.
  */
 export interface GroupNode<F extends string = string> {
   id: string;
@@ -50,8 +51,11 @@ export interface GroupNode<F extends string = string> {
   category: Category;
   detail: string;
   flows: F[];
+  /** Absolute canvas position, even for a group inside another group. */
   position: { x: number; y: number };
   size: { width: number; height: number };
+  /** Id of the group this group sits inside. */
+  group?: string;
 }
 
 export interface ComponentEdge<F extends string = string> {
@@ -73,6 +77,19 @@ export interface ComponentEdge<F extends string = string> {
    * single line and their labels land on top of each other.
    */
   offset?: number;
+  /**
+   * Absolute y of the horizontal run, for an edge that leaves and arrives
+   * vertically (and `centerX` for one that runs sideways). Defaults to halfway.
+   * Edges crossing the same gap need a lane each, or their runs overlap and
+   * read as one line.
+   */
+  centerY?: number;
+  centerX?: number;
+  /**
+   * Nudge the label off the middle of the path, in pixels. For two parallel
+   * edges between the same nodes, whose labels would otherwise collide.
+   */
+  labelShift?: { x?: number; y?: number };
   /** Arrowheads at both ends: a request whose response is the point. */
   both?: boolean;
 }
