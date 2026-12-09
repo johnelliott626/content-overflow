@@ -14,7 +14,7 @@ diagrams there show the component inventory; this one lets you follow a single
 piece of data through it.
 
 Components are grouped by where they run: the shared Hybrid Cloud Console
-platform services along the top, content-sources-backend itself (its API,
+platform services along the top, content-sources-backend itself (its API, Copr consumer,
 workers, PostgreSQL and Redis), and Pulp with its S3 storage, which the Pulp
 team runs separately. Candlepin, the upstream repository and the people and
 systems using it sit outside all three. Select a group's caption for what it
@@ -29,7 +29,7 @@ the graph says what the data is at that hop and what happens when it arrives.
 It changes shape on the way, for example from a `snapshot task` in the queue to
 `RPMs + metadata` pulled into Pulp to `artifacts` in S3. Use *Back* and *Next*,
 or click a segment of the progress bar, to go at your own pace. *Follow* keeps
-the camera on the packet. **Workflows** replays those same three paths as
+the camera on the packet. **Workflows** replays the selected paths as
 ordered steps.
 
 Select any box to see what it does. *Full screen* gives the graph more room,
@@ -45,6 +45,7 @@ upstream repository. The step sequences follow the workflow documents:
 - [Introspection](/content-overflow/content-sources-backend/workflows/introspection/) — learn what is in a repository without copying it
 - [Snapshotting](/content-overflow/content-sources-backend/workflows/snapshotting/) — freeze a full copy at a point in time
 - [Content Templates](/content-overflow/content-sources-backend/workflows/templates/) — combine snapshots into a baseline for systems
+- [Copr build ingestion](/content-overflow/content-sources-backend/workflows/copr-ingestion/) — build events, supported targets and snapshot creation
 - [Tasking system](/content-overflow/content-sources-backend/tasking-system/tasking-system/) — how the asynchronous work is queued and run
 
 :::note
