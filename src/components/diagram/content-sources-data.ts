@@ -24,8 +24,8 @@ import type {
   Workflow,
 } from './types';
 
-/** The three data paths a reader can trace through the system view. */
-export type FlowId = 'introspection' | 'snapshot' | 'template';
+/** The data paths a reader can trace through the system view. */
+export type FlowId = 'introspection' | 'snapshot' | 'template' | 'copr' | 'partner';
 
 // ---------------------------------------------------------------------------
 // System view
@@ -60,10 +60,10 @@ const GROUPS: GroupNode<FlowId>[] = [
     kind: 'this application',
     category: 'service',
     detail:
-      'What this repository deploys: the API and the task workers as separate deployments (at least 3 pods each, ~30 MB and ~35 MB), with the application\u2019s own PostgreSQL database and Redis cache. The database is also the task queue, so the API and workers share nothing else.',
-    flows: ['introspection', 'snapshot', 'template'],
+      'What this repository deploys: the API, an optional Copr consumer alongside it, and task workers in a separate deployment (at least 3 pods each, ~30 MB and ~35 MB), with the application\u2019s own PostgreSQL database and Redis cache. The database is also the task queue, so the API and workers share nothing else.',
+    flows: ['introspection', 'snapshot', 'template', 'copr', 'partner'],
     position: { x: 270, y: 200 },
-    size: { width: 550, height: 510 },
+    size: { width: 850, height: 510 },
   },
   {
     id: 'pulp_svc',
@@ -72,13 +72,28 @@ const GROUPS: GroupNode<FlowId>[] = [
     category: 'content',
     detail:
       'A separate service maintained by the Pulp team: its own database, API server, content server and workers, with the artifacts it downloads kept in object storage. Content Sources drives it over its API; registered systems download from its content server directly. If its database is lost it must be restored from backup.',
-    flows: ['snapshot', 'template'],
-    position: { x: 930, y: 400 },
+    flows: ['snapshot', 'template', 'copr', 'partner'],
+    position: { x: 1230, y: 400 },
     size: { width: 550, height: 140 },
   },
 ];
 
 const SYSTEM_NODES: ComponentNode<FlowId>[] = [
+  {
+    id: 'copr', label: 'Copr', kind: 'RPM build system', category: 'external',
+    detail: 'Each project builds for one or more targets called chroots. Copr maintains a cumulative Pulp repository for each project and chroot.',
+    flows: ['copr'], position: { x: 1560, y: 280 },
+  },
+  {
+    id: 'build-events', label: 'Copr build events', kind: 'Kafka topic', category: 'external',
+    detail: 'Copr emits a build-end event for each finished chroot. The configured consumer topic defaults to copr.build.events.',
+    flows: ['copr'], position: { x: 1200, y: 280 },
+  },
+  {
+    id: 'ingest', label: 'copr-ingest', kind: 'Kafka consumer', category: 'service', group: 'backend',
+    detail: 'An optional process in the service deployment validates build events and writes snapshot tasks to PostgreSQL.',
+    flows: ['copr'], position: { x: 900, y: 280 },
+  },
   {
     id: 'user',
     label: 'User',
@@ -86,7 +101,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     category: 'actor',
     detail:
       'A system administrator working in the Hybrid Cloud Console, or another service such as Image Builder calling the API directly. Defines repositories and templates and searches package data.',
-    flows: ['introspection', 'snapshot', 'template'],
+    flows: ['introspection', 'snapshot', 'template', 'partner'],
     position: { x: C[0], y: 280 },
   },
   {
@@ -97,7 +112,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     detail:
       'A RHEL host registered against a content template. It resolves its repository configuration through Candlepin and then pulls RPMs directly from the Pulp content server.',
     flows: ['template'],
-    position: { x: 960, y: 800 },
+    position: { x: 1260, y: 800 },
   },
 
   {
@@ -108,7 +123,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     category: 'service',
     detail:
       'The content-sources-backend API server, served under /api/content-sources/v1/. It validates input, enforces access through RBAC, reads and writes the database, and enqueues asynchronous work instead of doing it inline. It also reaches the upstream repository directly to validate a URL at the point a repository is added. Recommended minimum of 3 pods, ~30 MB each.',
-    flows: ['introspection', 'snapshot', 'template'],
+    flows: ['introspection', 'snapshot', 'template', 'partner'],
     position: { x: C[1], y: 280 },
   },
   {
@@ -119,7 +134,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     category: 'service',
     detail:
       'A separate process running a pool of worker goroutines plus a heartbeat listener. Each worker dequeues a task, runs its registered handler (introspect, snapshot, update-template-content, …) and marks it finished. Tasks are written to be idempotent so a timed-out task can be requeued. Recommended minimum of 3 pods, ~35 MB each.',
-    flows: ['introspection', 'snapshot', 'template'],
+    flows: ['introspection', 'snapshot', 'template', 'copr', 'partner'],
     position: { x: C[2], y: 460 },
   },
 
@@ -131,7 +146,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     category: 'store',
     detail:
       'Holds every piece of user data — repository configurations, introspected package and advisory metadata, snapshots and templates — and doubles as the task queue. The API enqueues into it, workers block on a dequeue against it, and task cancellation rides a Postgres NOTIFY channel. Losing it means losing all user data; it must be restored from backup.',
-    flows: ['introspection', 'snapshot', 'template'],
+    flows: ['introspection', 'snapshot', 'template', 'copr', 'partner'],
     position: { x: C[2], y: 280 },
   },
   {
@@ -154,7 +169,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     detail:
       'Where Pulp puts the artifacts it downloads — the RPMs themselves and the generated repository metadata. This is the bulk of what a snapshot actually costs to keep.',
     flows: ['snapshot', 'template'],
-    position: { x: 1260, y: 460 },
+    position: { x: 1560, y: 460 },
   },
 
   {
@@ -165,8 +180,8 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     category: 'content',
     detail:
       'The versioning engine behind snapshots, maintained by the Pulp team and driven through the Zest OpenAPI client. Content Sources creates Domains, Remotes, Repositories, Publications and Distributions in it. Pulp itself is a database, an API server, a content server and its own workers.',
-    flows: ['snapshot', 'template'],
-    position: { x: 960, y: 460 },
+    flows: ['snapshot', 'template', 'copr', 'partner'],
+    position: { x: 1260, y: 460 },
   },
   {
     id: 'candlepin',
@@ -185,7 +200,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     kind: 'Upstream source',
     category: 'external',
     detail:
-      'The upstream repository being tracked — a Red Hat CDN repository or a third-party URL. This is where all content originates. Introspection reads only its metadata; snapshotting copies its RPMs.',
+      'The upstream repository being tracked — a Red Hat CDN repository or a third-party URL. This supplies content for URL-based repositories. Introspection reads only its metadata; snapshotting copies its RPMs.',
     flows: ['introspection', 'snapshot'],
     position: { x: C[0], y: 460 },
   },
@@ -207,7 +222,7 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
     group: 'platform',
     category: 'external',
     detail:
-      'Kafka carries events for repository and template changes to the platform notifications service, which is what ultimately emails the user. Kafka is used only for notifications — it is no longer part of the tasking path.',
+      'Kafka carries events for repository and template changes to the platform notifications service, which is what ultimately emails the user. Copr build events use a separate Kafka topic. Workers claim tasks from PostgreSQL.',
     flows: [],
     position: { x: C[1], y: 0 },
   },
@@ -236,7 +251,11 @@ const SYSTEM_NODES: ComponentNode<FlowId>[] = [
 ];
 
 const SYSTEM_EDGES: ComponentEdge<FlowId>[] = [
-  { id: 'user-api', source: 'user', target: 'api', label: 'HTTPS', flows: ['introspection', 'snapshot', 'template'], from: 'right', to: 'left' },
+  { id: 'copr-pulp', source: 'copr', target: 'pulp', label: 'publish version', flows: ['copr'], from: 'bottom', to: 'top' },
+  { id: 'copr-events', source: 'copr', target: 'build-events', label: 'build end', flows: ['copr'], from: 'left', to: 'right' },
+  { id: 'events-ingest', source: 'build-events', target: 'ingest', flows: ['copr'], from: 'left', to: 'right' },
+  { id: 'ingest-psql', source: 'ingest', target: 'psql', label: 'enqueue', flows: ['copr'], from: 'left', to: 'right' },
+  { id: 'user-api', source: 'user', target: 'api', label: 'HTTPS', flows: ['introspection', 'snapshot', 'template', 'partner'], from: 'right', to: 'left' },
 
   // The API's calls up to the platform. Each gets its own lane.
   { id: 'api-notifications', source: 'api', target: 'notifications', label: 'events', flows: [], from: 'top', to: 'bottom' },
@@ -247,11 +266,11 @@ const SYSTEM_EDGES: ComponentEdge<FlowId>[] = [
   { id: 'api-redis', source: 'api', target: 'redis', flows: [], from: 'bottom', to: 'top' },
 
   // The spine: request in, task queued, worker picks it up, content moves.
-  { id: 'api-psql', source: 'api', target: 'psql', label: 'enqueue \u00b7 r/w', flows: ['introspection', 'snapshot', 'template'], from: 'right', to: 'left' },
-  { id: 'psql-workers', source: 'psql', target: 'workers', label: 'dequeue', flows: ['introspection', 'snapshot', 'template'], from: 'bottom', to: 'top', labelShift: { y: 22 } },
-  { id: 'workers-psql', source: 'workers', target: 'psql', label: 'results', flows: ['introspection', 'snapshot', 'template'], from: 'top', to: 'bottom', labelShift: { y: -22 } },
+  { id: 'api-psql', source: 'api', target: 'psql', label: 'enqueue \u00b7 r/w', flows: ['introspection', 'snapshot', 'template', 'partner'], from: 'right', to: 'left' },
+  { id: 'psql-workers', source: 'psql', target: 'workers', label: 'dequeue', flows: ['introspection', 'snapshot', 'template', 'copr', 'partner'], from: 'bottom', to: 'top', labelShift: { y: 22 } },
+  { id: 'workers-psql', source: 'workers', target: 'psql', label: 'results', flows: ['introspection', 'snapshot', 'template', 'copr', 'partner'], from: 'top', to: 'bottom', labelShift: { y: -22 } },
   { id: 'workers-yum', source: 'workers', target: 'yum', label: 'repodata', flows: ['introspection'], from: 'left', to: 'right' },
-  { id: 'workers-pulp', source: 'workers', target: 'pulp', label: 'snapshot (Zest)', flows: ['snapshot', 'template'], from: 'right', to: 'left' },
+  { id: 'workers-pulp', source: 'workers', target: 'pulp', label: 'snapshot (Zest)', flows: ['snapshot', 'template', 'copr', 'partner'], from: 'right', to: 'left' },
   { id: 'workers-candlepin', source: 'workers', target: 'candlepin', label: 'template entities', flows: ['template'], from: 'bottom', to: 'top' },
   // Under the backend, so it does not cut through it. Both ends point down, so
   // the run is set by `offset` from the lower end rather than by a lane.
@@ -266,6 +285,104 @@ const SYSTEM_EDGES: ComponentEdge<FlowId>[] = [
 // ---------------------------------------------------------------------------
 // Workflow view
 // ---------------------------------------------------------------------------
+
+
+type TracedStep = Omit<Hop, 'caption'> & Workflow<FlowId>['steps'][number];
+
+const coprSteps: TracedStep[] = [
+  {
+    edge: 'copr-pulp', payload: 'repository version', owner: 'external', ownerLabel: 'Copr',
+    label: 'Publish the build target',
+    detail: 'Copr adds the RPMs to the Pulp repository for this project and chroot, then publishes the cumulative version.',
+  },
+  {
+    edge: 'copr-events', payload: 'publication href', owner: 'external', ownerLabel: 'Copr',
+    label: 'Send one event per chroot',
+    detail: 'A build for RHEL 9 on x86_64 and aarch64 emits two build-end events. They share a build ID, but each successful target references its own Pulp publication.',
+  },
+  {
+    edge: 'events-ingest', payload: 'build end', owner: 'service', ownerLabel: 'copr-ingest',
+    label: 'Validate the event',
+    detail: 'The consumer accepts raw Kafka records and structured CloudEvents. It queues successful builds with a valid publication href, build ID, owner, project and supported RHEL target.',
+  },
+  {
+    edge: 'ingest-psql', payload: 'snapshot task', owner: 'service', ownerLabel: 'copr-ingest',
+    label: 'Enqueue create-partner-snapshot',
+    detail: 'The task carries the publication href, project, build ID and target details. Configuration supplies the owning Copr org and Pulp domain.',
+  },
+  {
+    edge: 'psql-workers', payload: 'snapshot task', owner: 'service', ownerLabel: 'Task Worker',
+    label: 'Claim the queued build',
+    detail: 'The worker resolves the configured domain, creating it in Pulp if missing.',
+  },
+  {
+    edge: 'workers-pulp', payload: 'publication href', owner: 'content', ownerLabel: 'Pulp',
+    label: 'Resolve the publication',
+    detail: 'The publication identifies the stable Copr repository and the specific version built for this target.',
+  },
+  {
+    edge: 'workers-psql', payload: 'repository href', owner: 'service', ownerLabel: 'Task Worker',
+    label: 'Match the repository and version',
+    detail: 'The worker finds the configuration by Copr repository href or creates an upload repository for this project and chroot. An existing snapshot for the same version ends the task here.',
+  },
+  {
+    edge: 'workers-pulp', payload: 'distribution', owner: 'content', ownerLabel: 'Pulp',
+    label: 'Serve the existing publication',
+    detail: 'The worker creates a distribution at <repoUUID>/<snapshotIdent> pointing to the publication Copr already built.',
+  },
+  {
+    edge: 'workers-psql', payload: 'snapshot + build ID', owner: 'store', ownerLabel: 'PostgreSQL',
+    label: 'Record the snapshot',
+    detail: 'The snapshot records the Copr build ID. Ingestion leaves new repositories unmarked and snapshots unpublished. Partner designation and publishing are separate API operations.',
+  },
+];
+
+const partnerSteps: TracedStep[] = [
+  {
+    edge: 'user-api', payload: 'partner designation', owner: 'service', ownerLabel: 'Admin API',
+    label: 'Designate an upload repository',
+    detail: 'An authorized administrator sets the partner flag on an upload repository. This can be a repository created by Copr ingestion.',
+  },
+  {
+    edge: 'api-psql', payload: 'partner flag', owner: 'store', ownerLabel: 'PostgreSQL',
+    label: 'Save the repository designation',
+    detail: 'The flag belongs to the repository configuration. Each snapshot has its own published flag.',
+  },
+  {
+    edge: 'user-api', payload: 'snapshot selection', owner: 'service', ownerLabel: 'Repositories API',
+    label: 'Choose a snapshot to publish',
+    detail: 'An authorized caller in the owning org patches the snapshot’s published status. A pending or running publish task on that snapshot blocks a second request.',
+  },
+  {
+    edge: 'api-psql', payload: 'status + task', owner: 'store', ownerLabel: 'PostgreSQL',
+    label: 'Save status and enqueue work',
+    detail: 'The API updates the published flag, queues update-snapshot-published and records its task ID. Updates for the latest snapshot and affected templates depend on that task.',
+  },
+  {
+    edge: 'psql-workers', payload: 'publish task', owner: 'service', ownerLabel: 'Task Worker',
+    label: 'Claim the publish task',
+    detail: 'The worker looks up the snapshot and its Pulp distribution path.',
+  },
+  {
+    edge: 'workers-pulp', payload: 'content guard', owner: 'content', ownerLabel: 'Pulp',
+    label: 'Update access and the latest URL',
+    detail: 'Publishing removes the distribution’s content guard. Unpublishing restores the configured org guard. The worker updates the public latest path, removing it when the last published snapshot is withdrawn.',
+  },
+  {
+    edge: 'api-psql', reverse: true, payload: 'visible snapshots', owner: 'service', ownerLabel: 'Repositories API',
+    label: 'Filter another org’s view',
+    detail: 'With partner viewing enabled, another org can discover a partner repository with a published snapshot. Its view includes only published snapshots and reports the latest published one.',
+  },
+  {
+    edge: 'user-api', reverse: true, payload: 'repository listing', owner: 'actor', ownerLabel: 'Viewing organisation',
+    label: 'See community content',
+    detail: 'The API presents the foreign partner repository with community origin. The owner retains its upload repository and can publish later snapshots independently.',
+  },
+];
+
+function asHop({ edge, reverse, payload, detail }: TracedStep): Hop {
+  return { edge, reverse, payload, caption: detail };
+}
 
 const WORKFLOWS: Workflow<FlowId>[] = [
   {
@@ -484,6 +601,18 @@ const WORKFLOWS: Workflow<FlowId>[] = [
       },
     ],
   },
+  {
+    id: 'copr', label: 'Copr ingestion',
+    tagline: 'Turn a successful build target into a snapshot',
+    trigger: 'Copr finishes a build for a chroot and the enabled consumer receives its event.',
+    steps: coprSteps,
+  },
+  {
+    id: 'partner', label: 'Partner publishing',
+    tagline: 'Share selected snapshots with other organisations',
+    trigger: 'An administrator designates an upload repository and its owner chooses a snapshot to share.',
+    steps: partnerSteps,
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -500,6 +629,8 @@ function queued(request: Hop, task: string, taskCaption: string, claimCaption: s
 }
 
 const JOURNEYS: Partial<Record<FlowId, Hop[]>> = {
+  copr: coprSteps.map(asHop),
+  partner: partnerSteps.map(asHop),
   introspection: [
     ...queued(
       { edge: 'user-api', payload: 'repository URL', caption: 'A user, or a service such as Image Builder, adds a repository by URL. The API validates it and checks access through RBAC. The same journey also starts from the hourly job, for anything not introspected in the last 24 hours.' },
@@ -556,6 +687,8 @@ const FLOW_LABEL: Record<FlowId, string> = {
   introspection: 'Introspection',
   snapshot: 'Snapshotting',
   template: 'Content Templates',
+  copr: 'Copr ingestion',
+  partner: 'Partner publishing',
 };
 
 const CATEGORY_LABEL: Record<Category, string> = {
